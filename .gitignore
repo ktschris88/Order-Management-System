@@ -1,0 +1,12 @@
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Temporary Excel lock files
+~$*.xls
+~$*.xlsx
+~$*.docx
+
+# Local logs
+*.log

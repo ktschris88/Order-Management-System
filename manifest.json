@@ -1,0 +1,9 @@
+{
+  "name": "Order Management System",
+  "short_name": "OMS",
+  "description": "Offline-ready Order Management System dashboard with Customer Order Report, Production Queue & Aging Report, Sales Team note, and Production Team note.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#2563eb"
+}
