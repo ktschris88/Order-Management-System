@@ -2,61 +2,104 @@
   "use strict";
 
   const STORAGE_KEYS = {
-    orders: "oms_customer_orders_v1",
-    queue: "oms_production_queue_v1",
-    salesNotes: "oms_sales_notes_v1",
-    productionNotes: "oms_production_notes_v1",
-    githubUrl: "oms_github_repo_url_v1"
+    githubUrl: "oms_github_repo_url_v1",
+    uploads: "oms_uploaded_files_v1",
+    orders: "oms_uploaded_orders_v2",
+    queue: "oms_uploaded_queue_v2",
+    sidebarCollapsed: "oms_sidebar_collapsed_v1",
+    colOrder: "oms_customer_col_order_v1"
   };
 
-  const seed = window.OMS_SEED_DATA || {
-    snapshotDate: "2026-12-23",
-    customerOrders: [],
-    productionQueue: [],
-    salesNotes: [],
-    productionNotes: []
-  };
+  const DEFAULT_COLUMNS = [
+    { key: "soDate", label: "SO Date" },
+    { key: "soNumber", label: "SO Number" },
+    { key: "salesAgent", label: "Sales Agent" },
+    { key: "customer", label: "Customer" },
+    { key: "partNumber", label: "Part-Number" },
+    { key: "quantity", label: "Quantity", numeric: true },
+    { key: "pendingDuration", label: "Pending Duration" },
+    { key: "locationStatus", label: "Location status" }
+  ];
 
   function loadJson(key, fallback) {
     try {
       const raw = localStorage.getItem(key);
-      if (!raw) return structuredClone(fallback);
+      if (!raw) return fallback;
       const parsed = JSON.parse(raw);
-      return Array.isArray(fallback) && !Array.isArray(parsed)
-        ? structuredClone(fallback)
-        : parsed;
+      return parsed ?? fallback;
     } catch {
-      return structuredClone(fallback);
+      return fallback;
     }
   }
+
+  function loadColumnOrder() {
+    const saved = loadJson(STORAGE_KEYS.colOrder, null);
+    const defaultKeys = DEFAULT_COLUMNS.map((c) => c.key);
+    if (!Array.isArray(saved)) return defaultKeys;
+    const valid = saved.filter((k) => defaultKeys.includes(k));
+    defaultKeys.forEach((k) => {
+      if (!valid.includes(k)) valid.push(k);
+    });
+    return valid;
+  }
+
+  const state = {
+    view: "dashboard",
+    sidebarCollapsed: localStorage.getItem(STORAGE_KEYS.sidebarCollapsed) === "1",
+    githubUrl: localStorage.getItem(STORAGE_KEYS.githubUrl) || "",
+    uploads: loadJson(STORAGE_KEYS.uploads, { outstandingSO: null, assemblyProcess: null }),
+    // STRICTLY loaded from uploaded files only (no seed data fallback)
+    orders: loadJson(STORAGE_KEYS.orders, []),
+    queue: loadJson(STORAGE_KEYS.queue, []),
+
+    colOrder: loadColumnOrder(),
+    // Excel-style column filters: { [colKey]: string[] | null } (null = no filter)
+    colFilters: {},
+    sortState: { key: null, dir: "asc" },
+
+    // Draft inputs for top Inquire panel
+    orderDraft: { customer: "", agent: "", partNumber: "", pendingWeeks: "" },
+    orderApplied: { customer: "", agent: "", partNumber: "", pendingWeeks: "" },
+    hasInquired: false,
+
+    // Active column filter menu
+    openFilterCol: null,
+    dragColKey: null
+  };
 
   function saveJson(key, value) {
     try {
       localStorage.setItem(key, JSON.stringify(value));
     } catch {
-      showToast("Storage quota reached. Export a backup first.");
+      showToast("Storage quota reached. Try a smaller file or clear old data.");
     }
   }
 
-  const state = {
-    view: "dashboard",
-    orders: loadJson(STORAGE_KEYS.orders, seed.customerOrders),
-    queue: loadJson(STORAGE_KEYS.queue, seed.productionQueue),
-    salesNotes: loadJson(STORAGE_KEYS.salesNotes, seed.salesNotes),
-    productionNotes: loadJson(STORAGE_KEYS.productionNotes, seed.productionNotes),
-    githubUrl: localStorage.getItem(STORAGE_KEYS.githubUrl) || "",
-
-    orderFilters: { search: "", agent: "all", status: "all", sortKey: "docDate", sortDir: "desc" },
-    queueFilters: { search: "", process: "all", status: "all", aging: "all", sortKey: "pendingDays", sortDir: "desc" },
-    noteFilters: { search: "", priority: "all", status: "open" },
-
-    editingNote: null,
-    editingNoteType: "sales",
-    importTarget: null
-  };
-
-  // Helpers
   const $ = (id) => document.getElementById(id);
+
+  function formatBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    return (n / (1024 * 1024)).toFixed(2) + " MB";
+  }
+
+  function formatNumber(n) {
+    return (Number(n) || 0).toLocaleString("en-US");
+  }
+
+  function formatTimestamp(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString("en-GB", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit"
+    });
+  }
 
   function escapeHtml(val) {
     return String(val ?? "")
@@ -67,124 +110,185 @@
       .replace(/'/g, "&#39;");
   }
 
-  function formatNumber(n) {
-    const num = Number(n) || 0;
-    return num.toLocaleString("en-US");
-  }
-
-  function formatCurrency(n) {
-    const num = Number(n) || 0;
-    return "$" + num.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  }
-
-  function formatDateShort(iso) {
-    if (!iso) return "";
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
-  }
-
-  function parseDocDate(ddmmyyyy) {
-    const parts = String(ddmmyyyy || "").split("/");
-    if (parts.length !== 3) return 0;
-    return new Date(Number(parts[2]), Number(parts[1]) - 1, Number(parts[0])).getTime() || 0;
-  }
-
-  function parseUsDate(mmddyyyy) {
-    const parts = String(mmddyyyy || "").split("/");
-    if (parts.length !== 3) return 0;
-    return new Date(Number(parts[2]), Number(parts[0]) - 1, Number(parts[1])).getTime() || 0;
-  }
-
   function showToast(msg) {
     const container = $("toastContainer");
     const el = document.createElement("div");
     el.className = "toast";
     el.textContent = msg;
     container.appendChild(el);
-    setTimeout(() => {
-      el.remove();
-    }, 3000);
+    setTimeout(() => el.remove(), 3200);
   }
 
-  function downloadFile(filename, content, mime) {
-    const blob = new Blob([content], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+  // Extract 4 characters after "MFS" for cross-matching OutstandingSO & AssemblyProcess
+  function extractMfsCode(text) {
+    const m = String(text || "").match(/MFS([A-Za-z0-9]{4})/i);
+    return m ? m[1].toUpperCase() : "";
   }
 
-  function parseCsvLine(line) {
-    const out = [];
-    let cur = "";
-    let inQuotes = false;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      if (ch === '"') {
-        if (inQuotes && line[i + 1] === '"') {
-          cur += '"';
-          i++;
-        } else {
-          inQuotes = !inQuotes;
-        }
-      } else if (ch === "," && !inQuotes) {
-        out.push(cur.trim());
-        cur = "";
-      } else {
-        cur += ch;
-      }
+  function normalizePartFilter(input) {
+    const trimmed = String(input || "").trim();
+    if (!trimmed) return "";
+    const mfs = extractMfsCode(trimmed);
+    if (mfs) return mfs;
+    return trimmed.slice(0, 4).toUpperCase();
+  }
+
+  // Convert Excel serial / Date / string into DD/MM/YYYY
+  function formatExcelDate(val) {
+    if (val === null || val === undefined || val === "") return "";
+    if (val instanceof Date && !Number.isNaN(val.getTime())) {
+      const dd = String(val.getDate()).padStart(2, "0");
+      const mm = String(val.getMonth() + 1).padStart(2, "0");
+      return `${dd}/${mm}/${val.getFullYear()}`;
     }
-    out.push(cur.trim());
-    return out;
+    if (typeof val === "number" && val > 20000 && val < 90000) {
+      // Excel serial date (1900 system)
+      const utcMs = Math.round((val - 25569) * 86400 * 1000);
+      const dt = new Date(utcMs);
+      const dd = String(dt.getUTCDate()).padStart(2, "0");
+      const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
+      return `${dd}/${mm}/${dt.getUTCFullYear()}`;
+    }
+    return String(val).trim();
   }
 
-  function parseCsv(text) {
-    const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
-    if (lines.length < 2) return [];
-    const headers = parseCsvLine(lines[0]).map((h) => h.toLowerCase().trim());
-    return lines.slice(1).map((line) => {
-      const vals = parseCsvLine(line);
-      const row = {};
-      headers.forEach((h, i) => {
-        row[h] = vals[i] ?? "";
-      });
-      return row;
-    });
+  function parseDocDate(dateStr) {
+    const s = String(dateStr || "").trim();
+    if (!s) return null;
+    // DD/MM/YYYY
+    let m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+    if (m) {
+      const dt = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+      return Number.isNaN(dt.getTime()) ? null : dt;
+    }
+    // YYYY-MM-DD
+    m = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+    if (m) {
+      const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+      return Number.isNaN(dt.getTime()) ? null : dt;
+    }
+    const fallback = new Date(s);
+    return Number.isNaN(fallback.getTime()) ? null : fallback;
   }
 
-  function toCsvCell(v) {
-    const s = String(v ?? "");
-    if (/[",\n\r]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
-    return s;
+  function getPendingDays(docDateStr) {
+    const dt = parseDocDate(docDateStr);
+    if (!dt) return null;
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const diffMs = today.getTime() - dt.getTime();
+    return Math.max(0, Math.floor(diffMs / 86400000));
   }
 
-  // Inline SVG icons for the Big Icon cards
+  function getPendingWeeks(docDateStr) {
+    const days = getPendingDays(docDateStr);
+    return days === null ? null : Math.floor(days / 7);
+  }
+
+  function formatPendingDuration(docDateStr) {
+    const totalDays = getPendingDays(docDateStr);
+    if (totalDays === null) return "—";
+    const weeks = Math.floor(totalDays / 7);
+    const days = totalDays % 7;
+    const wLabel = weeks === 1 ? "wk" : "wks";
+    const dLabel = days === 1 ? "day" : "days";
+    return `${weeks} ${wLabel} ${days} ${dLabel}`;
+  }
+
+  // Offline Excel (.xls / .xlsx / .csv) parser via local vendor/xlsx.full.min.js
+  function normalizeHeader(h) {
+    return String(h || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  }
+
+  function pickCell(normRow, candidates) {
+    for (const key of candidates) {
+      if (normRow[key] !== undefined && normRow[key] !== "") return normRow[key];
+    }
+    return "";
+  }
+
+  function parseUploadedWorkbook(file, slotKey, callback) {
+    if (typeof window.XLSX === "undefined") {
+      showToast("Excel parser library (vendor/xlsx.full.min.js) not found.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      try {
+        const data = new Uint8Array(evt.target.result);
+        const wb = window.XLSX.read(data, { type: "array", cellDates: false });
+        const firstSheetName = wb.SheetNames[0];
+        if (!firstSheetName) throw new Error("No sheet found in file");
+        const sheet = wb.Sheets[firstSheetName];
+        const rawRows = window.XLSX.utils.sheet_to_json(sheet, { defval: "" });
+        if (!rawRows.length) throw new Error("No data rows found");
+
+        const parsedRows = rawRows.map((raw) => {
+          const norm = {};
+          Object.keys(raw).forEach((k) => {
+            norm[normalizeHeader(k)] = raw[k];
+          });
+          if (slotKey === "outstandingSO") {
+            return {
+              docNo: String(pickCell(norm, ["docno", "sonumber", "sono", "documentno"])).trim(),
+              docDate: formatExcelDate(pickCell(norm, ["docdate", "sodate", "documentdate"])),
+              agent: String(pickCell(norm, ["agent", "salesagent"])).trim(),
+              debtor: String(pickCell(norm, ["debtorname", "customer", "debtor"])).trim(),
+              item: String(pickCell(norm, ["itemdescription", "partnumber", "description", "item"])).trim(),
+              qty: Number(pickCell(norm, ["qty", "quantity"])) || 0,
+              remainingQty: Number(pickCell(norm, ["remainingqty", "remqty", "remaining"])) || 0,
+              unitPrice: Number(pickCell(norm, ["smallestunitprice", "unitprice", "price"])) || 0
+            };
+          } else {
+            return {
+              aoNo: String(pickCell(norm, ["aono", "ao"])).trim(),
+              apNo: String(pickCell(norm, ["apno", "apnumber"])).trim(),
+              process: String(pickCell(norm, ["process"])).trim(),
+              description: String(pickCell(norm, ["description", "itemdescription", "partnumber"])).trim(),
+              status: String(pickCell(norm, ["status"])).trim(),
+              aoQty: Number(pickCell(norm, ["aoqty"])) || 0,
+              qty: Number(pickCell(norm, ["qty", "quantity"])) || 0,
+              createdTime: formatExcelDate(pickCell(norm, ["createdtime", "createddate"])),
+              apUser: String(pickCell(norm, ["apuser", "user"])).trim(),
+              pendingDays: Number(pickCell(norm, ["pendingdays"])) || 0
+            };
+          }
+        }).filter((r) => slotKey === "outstandingSO" ? (r.docNo || r.debtor || r.item) : (r.aoNo || r.apNo || r.description));
+
+        callback(null, parsedRows);
+      } catch (err) {
+        callback(err, null);
+      }
+    };
+    reader.onerror = () => callback(new Error("Failed to read file"), null);
+    reader.readAsArrayBuffer(file);
+  }
+
   const ICONS = {
     orders: `<svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>`,
     queue: `<svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>`,
     salesNotes: `<svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="13" y2="13"/></svg>`,
     prodNotes: `<svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></svg>`,
-    search: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`
+    funnel: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>`
   };
 
-  // Sidebar & Header Sync
-  function updateSidebarBadges() {
-    $("navCountOrders").textContent = formatNumber(state.orders.length);
-    $("navCountQueue").textContent = formatNumber(state.queue.length);
-    const openSales = state.salesNotes.filter((n) => !n.resolved).length;
-    const openProd = state.productionNotes.filter((n) => !n.resolved).length;
-    $("navCountSalesNotes").textContent = formatNumber(openSales);
-    $("navCountProdNotes").textContent = formatNumber(openProd);
+  function applySidebarCollapsedState() {
+    const sidebar = $("sidebar");
+    const main = document.querySelector(".main-area");
+    sidebar.classList.toggle("collapsed", state.sidebarCollapsed);
+    main.classList.toggle("sidebar-collapsed", state.sidebarCollapsed);
+  }
+
+  function updateSidebarState() {
+    applySidebarCollapsedState();
 
     document.querySelectorAll("#sidebarNav .nav-item").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.view === state.view);
+      const label = btn.querySelector(".nav-item-label")?.textContent?.trim();
+      if (label) btn.title = label;
     });
 
+    // GitHub status
     const dot = $("githubStatusDot");
     const label = $("githubBtnLabel");
     if (state.githubUrl) {
@@ -198,6 +302,35 @@
       label.textContent = "Link to GitHub";
       $("topbarGithubBtn").textContent = "GitHub";
     }
+
+    // Upload status
+    const count = (state.uploads.outstandingSO ? 1 : 0) + (state.uploads.assemblyProcess ? 1 : 0);
+    const badge = $("uploadCountBadge");
+    badge.textContent = count + "/2";
+    badge.classList.toggle("ready", count === 2);
+
+    const sub = $("uploadBtnSub");
+    if (count === 2) sub.textContent = "Both files ready";
+    else if (count === 1) sub.textContent = "1 of 2 files uploaded";
+    else sub.textContent = "OutstandingSO & AssemblyProcess";
+    $("openUploadBtn").title = "Upload Excel Files (" + count + "/2)";
+  }
+
+  function updateUploadModalUI() {
+    const so = state.uploads.outstandingSO;
+    const ap = state.uploads.assemblyProcess;
+
+    $("slotOutstandingSO").classList.toggle("uploaded", Boolean(so));
+    $("metaOutstandingSO").textContent = so
+      ? `${so.name} (${formatBytes(so.size)}) • ${formatNumber(state.orders.length)} rows • ${formatTimestamp(so.uploadedAt)}`
+      : "No file uploaded yet";
+    $("clearOutstandingSO").style.display = so ? "inline-flex" : "none";
+
+    $("slotAssemblyProcess").classList.toggle("uploaded", Boolean(ap));
+    $("metaAssemblyProcess").textContent = ap
+      ? `${ap.name} (${formatBytes(ap.size)}) • ${formatNumber(state.queue.length)} rows • ${formatTimestamp(ap.uploadedAt)}`
+      : "No file uploaded yet";
+    $("clearAssemblyProcess").style.display = ap ? "inline-flex" : "none";
   }
 
   function updateBreadcrumb() {
@@ -228,79 +361,43 @@
 
   function navigate(view) {
     state.view = view;
-    state.noteFilters = { search: "", priority: "all", status: "open" };
+    closeColFilterMenu();
     closeMobileSidebar();
-    updateSidebarBadges();
+    updateSidebarState();
     updateBreadcrumb();
     render();
     window.scrollTo({ top: 0, behavior: "instant" });
   }
 
-  // Dashboard Home (Big Icon Selection in the Middle)
+  // Dashboard Home: Big Icon Selection in the middle of the page
   function renderDashboard(root) {
-    const totalRemainingQty = state.orders.reduce((s, r) => s + (Number(r.remainingQty) || 0), 0);
-    const totalValue = state.orders.reduce((s, r) => s + (Number(r.remainingQty) || 0) * (Number(r.unitPrice) || 0), 0);
-    const criticalJobs = state.queue.filter((r) => Number(r.pendingDays) > 180).length;
-    const avgAging = state.queue.length
-      ? Math.round(state.queue.reduce((s, r) => s + (Number(r.pendingDays) || 0), 0) / state.queue.length)
-      : 0;
-    const openSales = state.salesNotes.filter((n) => !n.resolved).length;
-    const openProd = state.productionNotes.filter((n) => !n.resolved).length;
-
     root.innerHTML = `
       <div class="dashboard-home">
         <div class="dashboard-hero">
           <h1>Order Management System</h1>
-          <p>Select a module below or use the sidebar to review customer orders, monitor production aging, and share team notes offline.</p>
+          <p>Select a module below or use the sidebar to open each section.</p>
         </div>
 
         <div class="big-icon-grid">
           <button class="big-icon-card tone-blue" type="button" data-open-view="customer-orders">
             <span class="big-icon-wrap" aria-hidden="true">${ICONS.orders}</span>
             <h2 class="big-icon-title">Customer Order Report</h2>
-            <p class="big-icon-desc">Track open sales orders, remaining quantities, customers, and unit pricing.</p>
-            <span class="big-icon-meta">${formatNumber(state.orders.length)} Order Lines &bull; ${formatNumber(totalRemainingQty)} pcs open</span>
           </button>
 
           <button class="big-icon-card tone-amber" type="button" data-open-view="production-queue">
             <span class="big-icon-wrap" aria-hidden="true">${ICONS.queue}</span>
             <h2 class="big-icon-title">Production Queue &amp; Aging Report</h2>
-            <p class="big-icon-desc">Monitor assembly queue stages, idle vs. started jobs, and pending days.</p>
-            <span class="big-icon-meta">${formatNumber(state.queue.length)} Jobs &bull; ${formatNumber(criticalJobs)} aged &gt;180d</span>
           </button>
 
           <button class="big-icon-card tone-emerald" type="button" data-open-view="sales-notes">
             <span class="big-icon-wrap" aria-hidden="true">${ICONS.salesNotes}</span>
             <h2 class="big-icon-title">Sales Team note</h2>
-            <p class="big-icon-desc">Record customer follow-ups, shipment priorities, and SO references.</p>
-            <span class="big-icon-meta">${formatNumber(openSales)} Active Notes</span>
           </button>
 
           <button class="big-icon-card tone-violet" type="button" data-open-view="production-notes">
             <span class="big-icon-wrap" aria-hidden="true">${ICONS.prodNotes}</span>
             <h2 class="big-icon-title">Production Team note</h2>
-            <p class="big-icon-desc">Log shop-floor bottlenecks, shift handovers, and QA hold reminders.</p>
-            <span class="big-icon-meta">${formatNumber(openProd)} Active Notes</span>
           </button>
-        </div>
-
-        <div class="dashboard-summary-strip">
-          <div class="mini-stat">
-            <div class="mini-stat-label">Open Order Value</div>
-            <div class="mini-stat-value">${formatCurrency(totalValue)}</div>
-          </div>
-          <div class="mini-stat">
-            <div class="mini-stat-label">Avg Production Aging</div>
-            <div class="mini-stat-value">${avgAging} days</div>
-          </div>
-          <div class="mini-stat">
-            <div class="mini-stat-label">Active Team Notes</div>
-            <div class="mini-stat-value">${formatNumber(openSales + openProd)}</div>
-          </div>
-          <div class="mini-stat">
-            <div class="mini-stat-label">Data Snapshot</div>
-            <div class="mini-stat-value">${escapeHtml(seed.snapshotDate)}</div>
-          </div>
         </div>
       </div>
     `;
@@ -310,623 +407,549 @@
     });
   }
 
-  // Customer Order Report
-  function getFilteredOrders() {
-    const { search, agent, status, sortKey, sortDir } = state.orderFilters;
-    const q = search.trim().toLowerCase();
-    const list = state.orders.filter((r) => {
-      if (agent !== "all" && r.agent !== agent) return false;
-      const isFull = Number(r.remainingQty) >= Number(r.qty);
-      if (status === "full" && !isFull) return false;
-      if (status === "partial" && isFull) return false;
-      if (q) {
-        const hay = `${r.docNo} ${r.agent} ${r.debtor} ${r.item}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+  // Build lookup Set of 4-char codes after "MFS" from uploaded AssemblyProcess file
+  function getAssemblyMfsSet() {
+    const set = new Set();
+    state.queue.forEach((row) => {
+      const code = extractMfsCode(row.description);
+      if (code) set.add(code);
+    });
+    return set;
+  }
+
+  function getCellDisplayValue(row, colKey) {
+    switch (colKey) {
+      case "soDate": return row.docDate || "";
+      case "soNumber": return row.docNo || "";
+      case "salesAgent": return row.agent || "";
+      case "customer": return row.debtor || "";
+      case "partNumber": return row.item || "";
+      case "quantity": return String(row.qty ?? 0);
+      case "pendingDuration": return formatPendingDuration(row.docDate);
+      case "locationStatus": return "Pending info";
+      default: return "";
+    }
+  }
+
+  function getCellSortValue(row, colKey) {
+    switch (colKey) {
+      case "soDate": {
+        const dt = parseDocDate(row.docDate);
+        return dt ? dt.getTime() : 0;
+      }
+      case "quantity": return Number(row.qty) || 0;
+      case "pendingDuration": return getPendingDays(row.docDate) ?? -1;
+      default: return getCellDisplayValue(row, colKey).toLowerCase();
+    }
+  }
+
+  // Step 1: Apply top Inquire panel filters
+  function getInquiredOrders() {
+    const { customer, agent, partNumber, pendingWeeks } = state.orderApplied;
+    const customerQ = customer.trim().toLowerCase();
+    const agentQ = agent.trim().toLowerCase();
+    const partCode = normalizePartFilter(partNumber);
+    const hasWeeks = pendingWeeks !== "" && pendingWeeks !== null && !Number.isNaN(Number(pendingWeeks));
+    const minWeeks = hasWeeks ? Number(pendingWeeks) : 0;
+
+    return state.orders.filter((row) => {
+      if (customerQ && !String(row.debtor || "").toLowerCase().includes(customerQ)) return false;
+      if (agentQ && String(row.agent || "").toLowerCase() !== agentQ) return false;
+      if (partCode && extractMfsCode(row.item) !== partCode) return false;
+      if (hasWeeks) {
+        const weeks = getPendingWeeks(row.docDate);
+        if (weeks === null || weeks < minWeeks) return false;
+      }
+      return true;
+    });
+  }
+
+  // Step 2: Apply Excel-style column filters & sort
+  function getDisplayedOrders() {
+    let list = getInquiredOrders().filter((row) => {
+      for (const colKey of Object.keys(state.colFilters)) {
+        const allowed = state.colFilters[colKey];
+        if (!Array.isArray(allowed)) continue;
+        const val = getCellDisplayValue(row, colKey);
+        if (!allowed.includes(val)) return false;
       }
       return true;
     });
 
-    list.sort((a, b) => {
-      let av = a[sortKey];
-      let bv = b[sortKey];
-      if (sortKey === "docDate") {
-        av = parseDocDate(a.docDate);
-        bv = parseDocDate(b.docDate);
-      } else if (sortKey === "value") {
-        av = (Number(a.remainingQty) || 0) * (Number(a.unitPrice) || 0);
-        bv = (Number(b.remainingQty) || 0) * (Number(b.unitPrice) || 0);
-      } else if (typeof av === "number" || ["qty", "remainingQty", "unitPrice"].includes(sortKey)) {
-        av = Number(av) || 0;
-        bv = Number(bv) || 0;
-      } else {
-        av = String(av || "").toLowerCase();
-        bv = String(bv || "").toLowerCase();
-      }
-      if (av < bv) return sortDir === "asc" ? -1 : 1;
-      if (av > bv) return sortDir === "asc" ? 1 : -1;
-      return 0;
-    });
+    if (state.sortState.key) {
+      const k = state.sortState.key;
+      const dir = state.sortState.dir === "desc" ? -1 : 1;
+      list = list.slice().sort((a, b) => {
+        const av = getCellSortValue(a, k);
+        const bv = getCellSortValue(b, k);
+        if (av < bv) return -1 * dir;
+        if (av > bv) return 1 * dir;
+        return 0;
+      });
+    }
     return list;
   }
 
-  function renderCustomerOrders(root) {
-    const agents = Array.from(new Set(state.orders.map((r) => r.agent).filter(Boolean))).sort();
-    const rows = getFilteredOrders();
-    const totalRemaining = rows.reduce((s, r) => s + (Number(r.remainingQty) || 0), 0);
-    const totalValue = rows.reduce((s, r) => s + (Number(r.remainingQty) || 0) * (Number(r.unitPrice) || 0), 0);
-    const uniqueCustomers = new Set(rows.map((r) => r.debtor)).size;
+  function renderCellHtml(row, colKey, assemblyMfsSet) {
+    switch (colKey) {
+      case "soDate":
+        return `<td>${escapeHtml(row.docDate)}</td>`;
+      case "soNumber":
+        return `<td><span class="doc-code">${escapeHtml(row.docNo)}</span></td>`;
+      case "salesAgent":
+        return `<td><span class="pill pill-slate">${escapeHtml(row.agent)}</span></td>`;
+      case "customer":
+        return `<td class="cell-wrap">${escapeHtml(row.debtor)}</td>`;
+      case "partNumber": {
+        const mfsCode = extractMfsCode(row.item);
+        const matched = mfsCode && assemblyMfsSet.has(mfsCode);
+        return `<td class="cell-wrap">${escapeHtml(row.item)}${matched ? `<span class="mfs-match-pill" title="Matched MFS${escapeHtml(mfsCode)} in uploaded AssemblyProcess file">AP:${escapeHtml(mfsCode)}</span>` : ""}</td>`;
+      }
+      case "quantity":
+        return `<td class="num"><strong>${formatNumber(row.qty)}</strong></td>`;
+      case "pendingDuration": {
+        const days = getPendingDays(row.docDate);
+        const text = formatPendingDuration(row.docDate);
+        const tone = days !== null && days > 90 ? "critical" : days !== null && days > 30 ? "warn" : "";
+        return `<td><span class="pending-duration-pill ${tone}">${escapeHtml(text)}</span></td>`;
+      }
+      case "locationStatus":
+        return `<td><span class="location-pending">Pending info</span></td>`;
+      default:
+        return `<td></td>`;
+    }
+  }
 
-    const arrow = (key) => state.orderFilters.sortKey === key ? (state.orderFilters.sortDir === "asc" ? " ▲" : " ▼") : "";
+  // Excel-style floating column filter menu
+  function closeColFilterMenu() {
+    state.openFilterCol = null;
+    const menu = $("colFilterMenu");
+    if (menu) menu.style.display = "none";
+  }
+
+  function openColFilterMenu(colKey, anchorBtn) {
+    const menu = $("colFilterMenu");
+    if (state.openFilterCol === colKey && menu.style.display !== "none") {
+      closeColFilterMenu();
+      return;
+    }
+    state.openFilterCol = colKey;
+    const colDef = DEFAULT_COLUMNS.find((c) => c.key === colKey);
+    const baseRows = getInquiredOrders();
+
+    // Count unique values for this column
+    const counts = new Map();
+    baseRows.forEach((row) => {
+      const val = getCellDisplayValue(row, colKey);
+      counts.set(val, (counts.get(val) || 0) + 1);
+    });
+    const allValues = Array.from(counts.keys()).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    const activeSet = new Set(Array.isArray(state.colFilters[colKey]) ? state.colFilters[colKey] : allValues);
+
+    menu.innerHTML = `
+      <div class="cfm-header">
+        <span>Filter: ${escapeHtml(colDef?.label || colKey)}</span>
+        <button class="btn btn-sm btn-icon" type="button" id="cfmCloseBtn" aria-label="Close filter">&times;</button>
+      </div>
+      <div class="cfm-sort-row">
+        <button class="cfm-sort-btn" type="button" data-cfm-sort="asc">Sort A → Z</button>
+        <button class="cfm-sort-btn" type="button" data-cfm-sort="desc">Sort Z → A</button>
+      </div>
+      <div class="cfm-search">
+        <input class="input" id="cfmSearchInput" type="text" placeholder="Search values..." />
+      </div>
+      <div class="cfm-list" id="cfmList">
+        <label class="cfm-item" data-select-all="true">
+          <input type="checkbox" id="cfmSelectAll" ${activeSet.size === allValues.length ? "checked" : ""} />
+          <span class="cfm-item-label"><strong>(Select All)</strong></span>
+          <span class="cfm-item-count">${baseRows.length}</span>
+        </label>
+        ${allValues.map((val) => `
+          <label class="cfm-item" data-cfm-val-row="${escapeHtml(val.toLowerCase())}">
+            <input type="checkbox" class="cfm-val-cb" value="${escapeHtml(val)}" ${activeSet.has(val) ? "checked" : ""} />
+            <span class="cfm-item-label" title="${escapeHtml(val)}">${escapeHtml(val || "(Blank)")}</span>
+            <span class="cfm-item-count">${counts.get(val)}</span>
+          </label>
+        `).join("")}
+      </div>
+      <div class="cfm-footer">
+        <button class="btn btn-sm" type="button" id="cfmClearBtn">Clear</button>
+        <button class="btn btn-primary btn-sm" type="button" id="cfmApplyBtn">Apply</button>
+      </div>
+    `;
+
+    // Position neatly below anchor button and keep within viewport
+    menu.style.display = "flex";
+    const rect = anchorBtn.getBoundingClientRect();
+    const menuWidth = 270;
+    let left = rect.left;
+    if (left + menuWidth > window.innerWidth - 12) left = window.innerWidth - menuWidth - 12;
+    if (left < 12) left = 12;
+    let top = rect.bottom + 6;
+    if (top + 380 > window.innerHeight) {
+      top = Math.max(12, rect.top - 360);
+    }
+    menu.style.left = left + "px";
+    menu.style.top = top + "px";
+
+    $("cfmCloseBtn").addEventListener("click", closeColFilterMenu);
+
+    menu.querySelectorAll("[data-cfm-sort]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.sortState = { key: colKey, dir: btn.dataset.cfmSort };
+        closeColFilterMenu();
+        renderCustomerOrders($("pageContent"));
+      });
+    });
+
+    const selectAllCb = $("cfmSelectAll");
+    const getValCbs = () => Array.from(menu.querySelectorAll(".cfm-val-cb"));
+    selectAllCb.addEventListener("change", () => {
+      const checked = selectAllCb.checked;
+      getValCbs().forEach((cb) => {
+        if (cb.closest(".cfm-item").style.display !== "none") cb.checked = checked;
+      });
+    });
+
+    $("cfmSearchInput").addEventListener("input", (e) => {
+      const q = e.target.value.trim().toLowerCase();
+      menu.querySelectorAll("[data-cfm-val-row]").forEach((rowEl) => {
+        rowEl.style.display = !q || rowEl.dataset.cfmValRow.includes(q) ? "flex" : "none";
+      });
+    });
+
+    $("cfmClearBtn").addEventListener("click", () => {
+      delete state.colFilters[colKey];
+      closeColFilterMenu();
+      renderCustomerOrders($("pageContent"));
+    });
+
+    $("cfmApplyBtn").addEventListener("click", () => {
+      const checkedVals = getValCbs().filter((cb) => cb.checked).map((cb) => cb.value);
+      if (checkedVals.length === allValues.length) delete state.colFilters[colKey];
+      else state.colFilters[colKey] = checkedVals;
+      closeColFilterMenu();
+      renderCustomerOrders($("pageContent"));
+    });
+
+    setTimeout(() => $("cfmSearchInput").focus(), 30);
+  }
+
+  function renderCustomerOrders(root) {
+    // If no file uploaded yet, show clean prompt (strictly no seed data fallback)
+    if (!state.uploads.outstandingSO || !state.orders.length) {
+      root.innerHTML = `
+        <div class="view-header">
+          <div>
+            <h1>Customer Order Report</h1>
+            <p>Upload your <strong>OutstandingSO.xls</strong> file to view data in this report.</p>
+          </div>
+        </div>
+        <div class="empty-state">
+          <h3>No OutstandingSO file uploaded yet</h3>
+          <p>Click below (or use <strong>Upload Excel Files</strong> in the sidebar) to load <strong>OutstandingSO.xls</strong> and <strong>AssemblyProcess.xls</strong>.</p>
+          <button class="btn btn-primary" type="button" id="emptyUploadCta" style="margin-top:12px;">Upload Excel Files</button>
+        </div>
+      `;
+      $("emptyUploadCta").addEventListener("click", openUploadModal);
+      return;
+    }
+
+    const customers = Array.from(new Set(state.orders.map((r) => r.debtor).filter(Boolean))).sort();
+    const agents = Array.from(new Set(state.orders.map((r) => r.agent).filter(Boolean))).sort();
+    const assemblyMfsSet = getAssemblyMfsSet();
+    const rows = getDisplayedOrders();
+    const orderedCols = state.colOrder.map((k) => DEFAULT_COLUMNS.find((c) => c.key === k)).filter(Boolean);
+
+    const activeInquireCount = [
+      state.orderApplied.customer,
+      state.orderApplied.agent,
+      state.orderApplied.partNumber,
+      state.orderApplied.pendingWeeks
+    ].filter((v) => String(v || "").trim() !== "").length;
+    const activeColFilterCount = Object.keys(state.colFilters).length;
 
     root.innerHTML = `
       <div class="view-header">
         <div>
           <h1>Customer Order Report</h1>
-          <p>Source: OutstandingSO.xls snapshot &bull; Stored locally for offline viewing</p>
+          <p>Uploaded file: <strong>${escapeHtml(state.uploads.outstandingSO.name)}</strong> (${formatNumber(state.orders.length)} rows) &bull; Drag column headers to reorder</p>
         </div>
         <div class="view-actions">
-          <button class="btn btn-sm" type="button" id="importOrdersBtn">Import CSV / JSON</button>
-          <button class="btn btn-sm" type="button" id="exportOrdersCsvBtn">Export CSV</button>
-          <button class="btn btn-sm" type="button" id="printViewBtn">Print</button>
+          ${activeColFilterCount > 0 ? `<button class="btn btn-sm" type="button" id="clearAllColFiltersBtn">Clear Column Filters (${activeColFilterCount})</button>` : ""}
+          <button class="btn btn-sm" type="button" id="resetColOrderBtn">Reset Columns</button>
         </div>
       </div>
 
-      <div class="kpi-grid">
-        <div class="kpi-card">
-          <div class="kpi-label">Order Lines</div>
-          <div class="kpi-value">${formatNumber(rows.length)}</div>
-          <div class="kpi-sub">of ${formatNumber(state.orders.length)} total</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label">Remaining Qty</div>
-          <div class="kpi-value">${formatNumber(totalRemaining)}</div>
-          <div class="kpi-sub">pieces pending delivery</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label">Remaining Value</div>
-          <div class="kpi-value">${formatCurrency(totalValue)}</div>
-          <div class="kpi-sub">based on unit price</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label">Unique Customers</div>
-          <div class="kpi-value">${formatNumber(uniqueCustomers)}</div>
-          <div class="kpi-sub">active debtors shown</div>
-        </div>
-      </div>
+      <form class="filter-panel" id="customerFilterForm">
+        <div class="filter-grid">
+          <div class="form-field">
+            <label for="filterCustomer">Customer</label>
+            <input class="input" id="filterCustomer" type="text" list="customerList" placeholder="All customers (Debtor Name)" value="${escapeHtml(state.orderDraft.customer)}" />
+            <datalist id="customerList">
+              ${customers.map((c) => `<option value="${escapeHtml(c)}"></option>`).join("")}
+            </datalist>
+          </div>
 
-      <div class="toolbar">
-        <div class="search-wrap">
-          ${ICONS.search}
-          <input class="input" id="orderSearchInput" type="search" placeholder="Search Doc No, customer, item, or agent..." value="${escapeHtml(state.orderFilters.search)}" />
+          <div class="form-field">
+            <label for="filterAgent">Sales Agent</label>
+            <select class="select" id="filterAgent">
+              <option value="">All Sales Agents</option>
+              ${agents.map((a) => `<option value="${escapeHtml(a)}" ${state.orderDraft.agent === a ? "selected" : ""}>${escapeHtml(a)}</option>`).join("")}
+            </select>
+          </div>
+
+          <div class="form-field">
+            <label for="filterPartNumber">Part-Number</label>
+            <input class="input" id="filterPartNumber" type="text" placeholder="e.g. 3044 or MFS3044C" value="${escapeHtml(state.orderDraft.partNumber)}" />
+          </div>
+
+          <div class="form-field">
+            <label for="filterPendingWeeks">Pending Weeks</label>
+            <input class="input" id="filterPendingWeeks" type="number" min="0" step="1" placeholder="Min weeks (e.g. 2)" value="${escapeHtml(state.orderDraft.pendingWeeks)}" />
+          </div>
         </div>
-        <select class="select" id="orderAgentSelect" aria-label="Filter by Agent">
-          <option value="all">All Agents</option>
-          ${agents.map((a) => `<option value="${escapeHtml(a)}" ${state.orderFilters.agent === a ? "selected" : ""}>${escapeHtml(a)}</option>`).join("")}
-        </select>
-        <select class="select" id="orderStatusSelect" aria-label="Filter by Fulfillment">
-          <option value="all" ${state.orderFilters.status === "all" ? "selected" : ""}>All Status</option>
-          <option value="full" ${state.orderFilters.status === "full" ? "selected" : ""}>Fully Open</option>
-          <option value="partial" ${state.orderFilters.status === "partial" ? "selected" : ""}>Partially Shipped</option>
-        </select>
-      </div>
+
+        <div class="filter-actions">
+          <span class="filter-hint">
+            ${activeInquireCount > 0
+              ? `${activeInquireCount} Inquire filter${activeInquireCount > 1 ? "s" : ""} applied`
+              : "No filter applied — showing all uploaded OutstandingSO rows"}
+          </span>
+          <button class="btn" type="button" id="resetOrderFiltersBtn">Reset</button>
+          <button class="btn btn-primary" type="submit" id="inquireOrdersBtn">Inquire</button>
+        </div>
+      </form>
 
       <div class="table-card">
         <div class="table-scroll">
           <table class="data-table">
             <thead>
               <tr>
-                <th data-sort="docNo">Doc No${arrow("docNo")}</th>
-                <th data-sort="docDate">Doc Date${arrow("docDate")}</th>
-                <th data-sort="agent">Agent${arrow("agent")}</th>
-                <th data-sort="debtor">Customer${arrow("debtor")}</th>
-                <th data-sort="item">Item Description${arrow("item")}</th>
-                <th class="num" data-sort="qty">Qty${arrow("qty")}</th>
-                <th class="num" data-sort="remainingQty">Remaining${arrow("remainingQty")}</th>
-                <th class="num" data-sort="unitPrice">Unit Price${arrow("unitPrice")}</th>
-                <th class="num" data-sort="value">Open Value${arrow("value")}</th>
+                ${orderedCols.map((col) => {
+                  const isFiltered = Array.isArray(state.colFilters[col.key]);
+                  const sortArrow = state.sortState.key === col.key ? (state.sortState.dir === "asc" ? " ▲" : " ▼") : "";
+                  return `
+                    <th class="draggable-col ${col.numeric ? "num" : ""}" draggable="true" data-col-key="${col.key}" title="Drag to reorder column">
+                      <span class="th-inner">
+                        <span class="th-title-wrap">
+                          <span class="col-drag-grip" aria-hidden="true">⋮⋮</span>
+                          <span>${escapeHtml(col.label)}${sortArrow}</span>
+                        </span>
+                        <button class="col-filter-btn ${isFiltered ? "active" : ""}" type="button" data-filter-col="${col.key}" title="Filter ${escapeHtml(col.label)}" aria-label="Filter ${escapeHtml(col.label)}">
+                          ${ICONS.funnel}
+                        </button>
+                      </span>
+                    </th>
+                  `;
+                }).join("")}
               </tr>
             </thead>
             <tbody>
-              ${rows.length ? rows.map((r) => {
-                const openVal = (Number(r.remainingQty) || 0) * (Number(r.unitPrice) || 0);
-                const partial = Number(r.remainingQty) < Number(r.qty);
-                return `
-                  <tr>
-                    <td><span class="doc-code">${escapeHtml(r.docNo)}</span></td>
-                    <td>${escapeHtml(r.docDate)}</td>
-                    <td><span class="pill pill-slate">${escapeHtml(r.agent)}</span></td>
-                    <td class="cell-wrap">${escapeHtml(r.debtor)}</td>
-                    <td class="cell-wrap">${escapeHtml(r.item)}</td>
-                    <td class="num">${formatNumber(r.qty)}</td>
-                    <td class="num">
-                      <span class="pill ${partial ? "pill-blue" : "pill-amber"}">${formatNumber(r.remainingQty)}</span>
-                    </td>
-                    <td class="num">${formatCurrency(r.unitPrice)}</td>
-                    <td class="num"><strong>${formatCurrency(openVal)}</strong></td>
-                  </tr>
-                `;
-              }).join("") : `<tr><td colspan="9" style="text-align:center; padding:32px; color:var(--text-muted);">No matching orders found.</td></tr>`}
+              ${rows.length ? rows.map((r) => `
+                <tr>
+                  ${orderedCols.map((col) => renderCellHtml(r, col.key, assemblyMfsSet)).join("")}
+                </tr>
+              `).join("") : `
+                <tr>
+                  <td colspan="${orderedCols.length}" style="text-align:center; padding:32px; color:var(--text-muted);">
+                    No matching orders found.
+                  </td>
+                </tr>
+              `}
             </tbody>
           </table>
         </div>
         <div class="table-footer">
-          <span>Showing ${formatNumber(rows.length)} of ${formatNumber(state.orders.length)} customer order lines</span>
-          <span>Click any column header to sort</span>
+          <span>Showing <strong>${formatNumber(rows.length)}</strong> of <strong>${formatNumber(state.orders.length)}</strong> rows</span>
+          <span>Drag headers to reorder &bull; Click funnel icon for Excel-style filter</span>
         </div>
       </div>
     `;
 
-    $("orderSearchInput").addEventListener("input", (e) => {
-      state.orderFilters.search = e.target.value;
+    // Draft filter listeners (applied only when Inquire is clicked)
+    $("filterCustomer").addEventListener("input", (e) => { state.orderDraft.customer = e.target.value; });
+    $("filterAgent").addEventListener("change", (e) => { state.orderDraft.agent = e.target.value; });
+    $("filterPartNumber").addEventListener("input", (e) => { state.orderDraft.partNumber = e.target.value; });
+    $("filterPendingWeeks").addEventListener("input", (e) => { state.orderDraft.pendingWeeks = e.target.value; });
+
+    $("customerFilterForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      state.orderApplied = { ...state.orderDraft };
+      state.hasInquired = true;
+      closeColFilterMenu();
       renderCustomerOrders(root);
-      const inp = $("orderSearchInput");
-      inp.focus();
-      inp.setSelectionRange(inp.value.length, inp.value.length);
+      const count = getDisplayedOrders().length;
+      showToast(`Found ${formatNumber(count)} matching order${count === 1 ? "" : "s"}`);
     });
-    $("orderAgentSelect").addEventListener("change", (e) => {
-      state.orderFilters.agent = e.target.value;
+
+    $("resetOrderFiltersBtn").addEventListener("click", () => {
+      state.orderDraft = { customer: "", agent: "", partNumber: "", pendingWeeks: "" };
+      state.orderApplied = { customer: "", agent: "", partNumber: "", pendingWeeks: "" };
+      state.hasInquired = false;
+      closeColFilterMenu();
       renderCustomerOrders(root);
+      showToast("Filters reset");
     });
-    $("orderStatusSelect").addEventListener("change", (e) => {
-      state.orderFilters.status = e.target.value;
+
+    $("clearAllColFiltersBtn")?.addEventListener("click", () => {
+      state.colFilters = {};
+      closeColFilterMenu();
       renderCustomerOrders(root);
+      showToast("All column filters cleared");
     });
-    root.querySelectorAll("th[data-sort]").forEach((th) => {
-      th.addEventListener("click", () => {
-        const key = th.dataset.sort;
-        if (state.orderFilters.sortKey === key) {
-          state.orderFilters.sortDir = state.orderFilters.sortDir === "asc" ? "desc" : "asc";
-        } else {
-          state.orderFilters.sortKey = key;
-          state.orderFilters.sortDir = ["qty", "remainingQty", "unitPrice", "value", "docDate"].includes(key) ? "desc" : "asc";
+
+    $("resetColOrderBtn").addEventListener("click", () => {
+      state.colOrder = DEFAULT_COLUMNS.map((c) => c.key);
+      saveJson(STORAGE_KEYS.colOrder, state.colOrder);
+      renderCustomerOrders(root);
+      showToast("Column order reset");
+    });
+
+    // Excel-style column filter buttons
+    root.querySelectorAll("[data-filter-col]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openColFilterMenu(btn.dataset.filterCol, btn);
+      });
+    });
+
+    // Draggable table columns (HTML5 Drag & Drop)
+    root.querySelectorAll("th.draggable-col").forEach((th) => {
+      th.addEventListener("dragstart", (e) => {
+        if (e.target.closest(".col-filter-btn")) {
+          e.preventDefault();
+          return;
         }
+        state.dragColKey = th.dataset.colKey;
+        th.classList.add("dragging");
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", state.dragColKey);
+        closeColFilterMenu();
+      });
+
+      th.addEventListener("dragend", () => {
+        state.dragColKey = null;
+        root.querySelectorAll("th.draggable-col").forEach((h) => {
+          h.classList.remove("dragging", "drag-over-left", "drag-over-right");
+        });
+      });
+
+      th.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        const targetKey = th.dataset.colKey;
+        if (!state.dragColKey || state.dragColKey === targetKey) return;
+        const rect = th.getBoundingClientRect();
+        const mid = rect.left + rect.width / 2;
+        th.classList.toggle("drag-over-left", e.clientX < mid);
+        th.classList.toggle("drag-over-right", e.clientX >= mid);
+      });
+
+      th.addEventListener("dragleave", () => {
+        th.classList.remove("drag-over-left", "drag-over-right");
+      });
+
+      th.addEventListener("drop", (e) => {
+        e.preventDefault();
+        const targetKey = th.dataset.colKey;
+        const sourceKey = state.dragColKey || e.dataTransfer.getData("text/plain");
+        if (!sourceKey || sourceKey === targetKey) return;
+
+        const rect = th.getBoundingClientRect();
+        const insertAfter = e.clientX >= rect.left + rect.width / 2;
+        const newOrder = state.colOrder.filter((k) => k !== sourceKey);
+        const targetIdx = newOrder.indexOf(targetKey);
+        newOrder.splice(insertAfter ? targetIdx + 1 : targetIdx, 0, sourceKey);
+        state.colOrder = newOrder;
+        saveJson(STORAGE_KEYS.colOrder, state.colOrder);
         renderCustomerOrders(root);
       });
     });
-    $("importOrdersBtn").addEventListener("click", () => triggerImport("orders"));
-    $("exportOrdersCsvBtn").addEventListener("click", () => exportOrdersCsv(rows));
-    $("printViewBtn").addEventListener("click", () => window.print());
   }
 
-  function exportOrdersCsv(rows) {
-    const header = ["Doc No", "Doc Date", "Agent", "Debtor Name", "Item Description", "Qty", "Remaining Qty", "Smallest Unit Price"];
-    const lines = [header.join(",")];
-    rows.forEach((r) => {
-      lines.push([r.docNo, r.docDate, r.agent, r.debtor, r.item, r.qty, r.remainingQty, r.unitPrice].map(toCsvCell).join(","));
-    });
-    downloadFile("customer-order-report.csv", lines.join("\r\n"), "text/csv;charset=utf-8");
-    showToast("Exported customer-order-report.csv");
+  // Empty placeholder page for the remaining 3 tabs
+  function renderEmptyTab(root) {
+    root.innerHTML = `<div class="blank-tab-page" aria-label="Empty page"></div>`;
   }
 
-  // Production Queue & Aging Report
-  function getFilteredQueue() {
-    const { search, process, status, aging, sortKey, sortDir } = state.queueFilters;
-    const q = search.trim().toLowerCase();
-    const list = state.queue.filter((r) => {
-      const days = Number(r.pendingDays) || 0;
-      if (process !== "all" && r.process !== process) return false;
-      if (status !== "all" && r.status !== status) return false;
-      if (aging === "0-90" && days > 90) return false;
-      if (aging === "91-120" && (days < 91 || days > 120)) return false;
-      if (aging === "121-180" && (days < 121 || days > 180)) return false;
-      if (aging === "181+" && days <= 180) return false;
-      if (q) {
-        const hay = `${r.aoNo} ${r.apNo} ${r.process} ${r.description} ${r.apUser}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+  function render() {
+    const root = $("pageContent");
+    if (state.view === "dashboard") renderDashboard(root);
+    else if (state.view === "customer-orders") renderCustomerOrders(root);
+    else renderEmptyTab(root);
+  }
+
+  // Upload Modal Handlers
+  function openUploadModal() {
+    closeMobileSidebar();
+    updateUploadModalUI();
+    $("uploadModalBackdrop").classList.add("open");
+  }
+
+  function closeUploadModal() {
+    $("uploadModalBackdrop").classList.remove("open");
+  }
+
+  function handleFileSelected(slotKey, inputEl) {
+    const file = inputEl.files?.[0];
+    if (!file) return;
+
+    parseUploadedWorkbook(file, slotKey, (err, rows) => {
+      if (err) {
+        showToast("Failed to read Excel file: " + err.message);
+        return;
       }
-      return true;
-    });
+      state.uploads[slotKey] = {
+        name: file.name,
+        size: file.size,
+        rowCount: rows.length,
+        uploadedAt: new Date().toISOString()
+      };
+      saveJson(STORAGE_KEYS.uploads, state.uploads);
 
-    list.sort((a, b) => {
-      let av = a[sortKey];
-      let bv = b[sortKey];
-      if (sortKey === "createdTime") {
-        av = parseUsDate(a.createdTime);
-        bv = parseUsDate(b.createdTime);
-      } else if (["pendingDays", "aoQty", "qty"].includes(sortKey)) {
-        av = Number(av) || 0;
-        bv = Number(bv) || 0;
+      if (slotKey === "outstandingSO") {
+        state.orders = rows;
+        state.colFilters = {};
+        saveJson(STORAGE_KEYS.orders, state.orders);
       } else {
-        av = String(av || "").toLowerCase();
-        bv = String(bv || "").toLowerCase();
+        state.queue = rows;
+        saveJson(STORAGE_KEYS.queue, state.queue);
       }
-      if (av < bv) return sortDir === "asc" ? -1 : 1;
-      if (av > bv) return sortDir === "asc" ? 1 : -1;
-      return 0;
-    });
-    return list;
-  }
 
-  function renderProductionQueue(root) {
-    const processes = Array.from(new Set(state.queue.map((r) => r.process).filter(Boolean))).sort();
-    const rows = getFilteredQueue();
-    const totalQueue = state.queue.length || 1;
-
-    const idleCount = rows.filter((r) => r.status === "Idle").length;
-    const startCount = rows.filter((r) => r.status === "Start").length;
-    const avgDays = rows.length
-      ? Math.round(rows.reduce((s, r) => s + (Number(r.pendingDays) || 0), 0) / rows.length)
-      : 0;
-    const criticalCount = rows.filter((r) => Number(r.pendingDays) > 180).length;
-
-    const b1 = state.queue.filter((r) => Number(r.pendingDays) <= 90).length;
-    const b2 = state.queue.filter((r) => Number(r.pendingDays) >= 91 && Number(r.pendingDays) <= 120).length;
-    const b3 = state.queue.filter((r) => Number(r.pendingDays) >= 121 && Number(r.pendingDays) <= 180).length;
-    const b4 = state.queue.filter((r) => Number(r.pendingDays) > 180).length;
-
-    const arrow = (key) => state.queueFilters.sortKey === key ? (state.queueFilters.sortDir === "asc" ? " ▲" : " ▼") : "";
-
-    root.innerHTML = `
-      <div class="view-header">
-        <div>
-          <h1>Production Queue &amp; Aging Report</h1>
-          <p>Source: AssemblyProcess.xls snapshot &bull; Click an aging bucket to filter</p>
-        </div>
-        <div class="view-actions">
-          <button class="btn btn-sm" type="button" id="importQueueBtn">Import CSV / JSON</button>
-          <button class="btn btn-sm" type="button" id="exportQueueCsvBtn">Export CSV</button>
-          <button class="btn btn-sm" type="button" id="printQueueBtn">Print</button>
-        </div>
-      </div>
-
-      <div class="kpi-grid">
-        <div class="kpi-card">
-          <div class="kpi-label">Queued Jobs</div>
-          <div class="kpi-value">${formatNumber(rows.length)}</div>
-          <div class="kpi-sub">${formatNumber(idleCount)} Idle &bull; ${formatNumber(startCount)} Start</div>
-        </div>
-        <div class="kpi-card warn">
-          <div class="kpi-label">Idle Jobs</div>
-          <div class="kpi-value">${formatNumber(idleCount)}</div>
-          <div class="kpi-sub">waiting to start</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label">Avg Pending Days</div>
-          <div class="kpi-value">${avgDays}d</div>
-          <div class="kpi-sub">across filtered jobs</div>
-        </div>
-        <div class="kpi-card alert">
-          <div class="kpi-label">Critical Aging (&gt;180d)</div>
-          <div class="kpi-value">${formatNumber(criticalCount)}</div>
-          <div class="kpi-sub">priority review needed</div>
-        </div>
-      </div>
-
-      <div class="aging-panel">
-        <div class="aging-panel-title">
-          <span>Queue Aging Distribution</span>
-          ${state.queueFilters.aging !== "all" ? `<button class="btn btn-sm" type="button" id="clearAgingFilterBtn">Clear Aging Filter</button>` : `<span style="font-size:12px; color:var(--text-muted); font-weight:500;">All jobs shown</span>`}
-        </div>
-        <div class="aging-bars">
-          <div class="aging-bucket" data-aging="0-90">
-            <div class="aging-bucket-top"><span>0–90 days</span><span>${b1}</span></div>
-            <div class="aging-track"><div class="aging-fill low" style="width:${Math.round((b1 / totalQueue) * 100)}%"></div></div>
-          </div>
-          <div class="aging-bucket" data-aging="91-120">
-            <div class="aging-bucket-top"><span>91–120 days</span><span>${b2}</span></div>
-            <div class="aging-track"><div class="aging-fill mid" style="width:${Math.round((b2 / totalQueue) * 100)}%"></div></div>
-          </div>
-          <div class="aging-bucket" data-aging="121-180">
-            <div class="aging-bucket-top"><span>121–180 days</span><span>${b3}</span></div>
-            <div class="aging-track"><div class="aging-fill high" style="width:${Math.round((b3 / totalQueue) * 100)}%"></div></div>
-          </div>
-          <div class="aging-bucket" data-aging="181+">
-            <div class="aging-bucket-top"><span>&gt;180 days</span><span>${b4}</span></div>
-            <div class="aging-track"><div class="aging-fill critical" style="width:${Math.round((b4 / totalQueue) * 100)}%"></div></div>
-          </div>
-        </div>
-      </div>
-
-      <div class="toolbar">
-        <div class="search-wrap">
-          ${ICONS.search}
-          <input class="input" id="queueSearchInput" type="search" placeholder="Search AO No, AP No, description, or user..." value="${escapeHtml(state.queueFilters.search)}" />
-        </div>
-        <select class="select" id="queueProcessSelect" aria-label="Filter by Process">
-          <option value="all">All Processes</option>
-          ${processes.map((p) => `<option value="${escapeHtml(p)}" ${state.queueFilters.process === p ? "selected" : ""}>${escapeHtml(p)}</option>`).join("")}
-        </select>
-        <select class="select" id="queueStatusSelect" aria-label="Filter by Status">
-          <option value="all" ${state.queueFilters.status === "all" ? "selected" : ""}>All Status</option>
-          <option value="Idle" ${state.queueFilters.status === "Idle" ? "selected" : ""}>Idle</option>
-          <option value="Start" ${state.queueFilters.status === "Start" ? "selected" : ""}>Start</option>
-        </select>
-      </div>
-
-      <div class="table-card">
-        <div class="table-scroll">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th data-sort="aoNo">AO No${arrow("aoNo")}</th>
-                <th data-sort="apNo">AP No.${arrow("apNo")}</th>
-                <th data-sort="process">Process${arrow("process")}</th>
-                <th data-sort="description">Description${arrow("description")}</th>
-                <th data-sort="status">Status${arrow("status")}</th>
-                <th class="num" data-sort="aoQty">AO Qty${arrow("aoQty")}</th>
-                <th class="num" data-sort="qty">Qty${arrow("qty")}</th>
-                <th data-sort="createdTime">Created${arrow("createdTime")}</th>
-                <th data-sort="apUser">AP User${arrow("apUser")}</th>
-                <th class="num" data-sort="pendingDays">Pending Days${arrow("pendingDays")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${rows.length ? rows.map((r) => {
-                const days = Number(r.pendingDays) || 0;
-                const agePill = days > 180 ? "pill-rose" : days > 120 ? "pill-amber" : days > 90 ? "pill-blue" : "pill-green";
-                const statusPill = r.status === "Start" ? "pill-green" : "pill-slate";
-                return `
-                  <tr>
-                    <td><span class="doc-code">${escapeHtml(r.aoNo)}</span></td>
-                    <td>${escapeHtml(r.apNo)}</td>
-                    <td>${escapeHtml(r.process)}</td>
-                    <td class="cell-wrap">${escapeHtml(r.description)}</td>
-                    <td><span class="pill ${statusPill}">${escapeHtml(r.status)}</span></td>
-                    <td class="num">${formatNumber(r.aoQty)}</td>
-                    <td class="num">${formatNumber(r.qty)}</td>
-                    <td>${escapeHtml(r.createdTime)}</td>
-                    <td>${escapeHtml(r.apUser)}</td>
-                    <td class="num"><span class="pill ${agePill}">${days}d</span></td>
-                  </tr>
-                `;
-              }).join("") : `<tr><td colspan="10" style="text-align:center; padding:32px; color:var(--text-muted);">No matching jobs found.</td></tr>`}
-            </tbody>
-          </table>
-        </div>
-        <div class="table-footer">
-          <span>Showing ${formatNumber(rows.length)} of ${formatNumber(state.queue.length)} production queue items</span>
-          <span>Click any column header to sort</span>
-        </div>
-      </div>
-    `;
-
-    $("queueSearchInput").addEventListener("input", (e) => {
-      state.queueFilters.search = e.target.value;
-      renderProductionQueue(root);
-      const inp = $("queueSearchInput");
-      inp.focus();
-      inp.setSelectionRange(inp.value.length, inp.value.length);
-    });
-    $("queueProcessSelect").addEventListener("change", (e) => {
-      state.queueFilters.process = e.target.value;
-      renderProductionQueue(root);
-    });
-    $("queueStatusSelect").addEventListener("change", (e) => {
-      state.queueFilters.status = e.target.value;
-      renderProductionQueue(root);
-    });
-    root.querySelectorAll(".aging-bucket").forEach((el) => {
-      el.addEventListener("click", () => {
-        const val = el.dataset.aging;
-        state.queueFilters.aging = state.queueFilters.aging === val ? "all" : val;
-        renderProductionQueue(root);
-      });
-    });
-    $("clearAgingFilterBtn")?.addEventListener("click", () => {
-      state.queueFilters.aging = "all";
-      renderProductionQueue(root);
-    });
-    root.querySelectorAll("th[data-sort]").forEach((th) => {
-      th.addEventListener("click", () => {
-        const key = th.dataset.sort;
-        if (state.queueFilters.sortKey === key) {
-          state.queueFilters.sortDir = state.queueFilters.sortDir === "asc" ? "desc" : "asc";
-        } else {
-          state.queueFilters.sortKey = key;
-          state.queueFilters.sortDir = ["pendingDays", "aoQty", "qty", "createdTime"].includes(key) ? "desc" : "asc";
-        }
-        renderProductionQueue(root);
-      });
-    });
-    $("importQueueBtn").addEventListener("click", () => triggerImport("queue"));
-    $("exportQueueCsvBtn").addEventListener("click", () => exportQueueCsv(rows));
-    $("printQueueBtn").addEventListener("click", () => window.print());
-  }
-
-  function exportQueueCsv(rows) {
-    const header = ["AO No", "AP No.", "Process", "Description", "Status", "AO Qty", "Qty", "Created Time", "AP User", "Pending Days"];
-    const lines = [header.join(",")];
-    rows.forEach((r) => {
-      lines.push([r.aoNo, r.apNo, r.process, r.description, r.status, r.aoQty, r.qty, r.createdTime, r.apUser, r.pendingDays].map(toCsvCell).join(","));
-    });
-    downloadFile("production-queue-aging.csv", lines.join("\r\n"), "text/csv;charset=utf-8");
-    showToast("Exported production-queue-aging.csv");
-  }
-
-  // Team Notes (Sales & Production)
-  function getNoteCollection(type) {
-    return type === "sales" ? state.salesNotes : state.productionNotes;
-  }
-
-  function saveNoteCollection(type) {
-    if (type === "sales") saveJson(STORAGE_KEYS.salesNotes, state.salesNotes);
-    else saveJson(STORAGE_KEYS.productionNotes, state.productionNotes);
-    updateSidebarBadges();
-  }
-
-  function renderNotesView(root, type) {
-    const isSales = type === "sales";
-    const title = isSales ? "Sales Team note" : "Production Team note";
-    const subtitle = isSales
-      ? "Follow-ups, customer requests, and shipment coordination notes stored offline."
-      : "Shop-floor handovers, aging escalations, and QA reminders stored offline.";
-
-    const allNotes = getNoteCollection(type);
-    const { search, priority, status } = state.noteFilters;
-    const q = search.trim().toLowerCase();
-
-    const filtered = allNotes
-      .filter((n) => {
-        if (priority !== "all" && n.priority !== priority) return false;
-        if (status === "open" && n.resolved) return false;
-        if (status === "resolved" && !n.resolved) return false;
-        if (q) {
-          const hay = `${n.title} ${n.body} ${n.author} ${n.refDoc}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      })
-      .sort((a, b) => {
-        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-      });
-
-    root.innerHTML = `
-      <div class="view-header">
-        <div>
-          <h1>${escapeHtml(title)}</h1>
-          <p>${escapeHtml(subtitle)}</p>
-        </div>
-        <div class="view-actions">
-          <button class="btn btn-sm" type="button" id="importNotesBtn">Import JSON</button>
-          <button class="btn btn-sm" type="button" id="exportNotesBtn">Export JSON</button>
-          <button class="btn btn-primary btn-sm" type="button" id="newNoteBtn">+ New Note</button>
-        </div>
-      </div>
-
-      <div class="toolbar">
-        <div class="search-wrap">
-          ${ICONS.search}
-          <input class="input" id="noteSearchInput" type="search" placeholder="Search notes, author, or reference doc..." value="${escapeHtml(search)}" />
-        </div>
-        <select class="select" id="notePriorityFilter" aria-label="Filter by Priority">
-          <option value="all" ${priority === "all" ? "selected" : ""}>All Priorities</option>
-          <option value="Urgent" ${priority === "Urgent" ? "selected" : ""}>Urgent</option>
-          <option value="High" ${priority === "High" ? "selected" : ""}>High</option>
-          <option value="Normal" ${priority === "Normal" ? "selected" : ""}>Normal</option>
-        </select>
-        <select class="select" id="noteStatusFilter" aria-label="Filter by Status">
-          <option value="open" ${status === "open" ? "selected" : ""}>Active Notes</option>
-          <option value="resolved" ${status === "resolved" ? "selected" : ""}>Resolved</option>
-          <option value="all" ${status === "all" ? "selected" : ""}>All Notes</option>
-        </select>
-      </div>
-
-      ${filtered.length ? `
-        <div class="notes-grid">
-          ${filtered.map((n) => {
-            const pClass = n.priority === "Urgent" ? "pill-rose" : n.priority === "High" ? "pill-amber" : "pill-blue";
-            return `
-              <article class="note-card ${n.pinned ? "pinned" : ""} ${n.resolved ? "resolved" : ""}">
-                <div class="note-card-top">
-                  <div class="note-badges">
-                    <span class="pill ${pClass}">${escapeHtml(n.priority || "Normal")}</span>
-                    ${n.pinned ? `<span class="pill pill-slate">Pinned</span>` : ""}
-                    ${n.resolved ? `<span class="pill pill-green">Resolved</span>` : ""}
-                  </div>
-                </div>
-                <h3 class="note-title">${escapeHtml(n.title)}</h3>
-                <p class="note-body">${escapeHtml(n.body)}</p>
-                <div class="note-meta">
-                  ${n.author ? `<span>PIC: <strong>${escapeHtml(n.author)}</strong></span>` : ""}
-                  ${n.refDoc ? `<span class="doc-code">${escapeHtml(n.refDoc)}</span>` : ""}
-                  <span>${escapeHtml(formatDateShort(n.createdAt))}</span>
-                </div>
-                <div class="note-actions">
-                  <button class="btn btn-sm" type="button" data-action="pin" data-id="${escapeHtml(n.id)}">${n.pinned ? "Unpin" : "Pin"}</button>
-                  <button class="btn btn-sm" type="button" data-action="resolve" data-id="${escapeHtml(n.id)}">${n.resolved ? "Reopen" : "Resolve"}</button>
-                  <button class="btn btn-sm" type="button" data-action="edit" data-id="${escapeHtml(n.id)}">Edit</button>
-                  <button class="btn btn-danger btn-sm" type="button" data-action="delete" data-id="${escapeHtml(n.id)}">Delete</button>
-                </div>
-              </article>
-            `;
-          }).join("")}
-        </div>
-      ` : `
-        <div class="empty-state">
-          <h3>No notes found</h3>
-          <p>Click <strong>+ New Note</strong> to add an offline note for your team.</p>
-        </div>
-      `}
-    `;
-
-    $("newNoteBtn").addEventListener("click", () => openNoteModal(type, null));
-    $("exportNotesBtn").addEventListener("click", () => {
-      const filename = isSales ? "sales-team-notes.json" : "production-team-notes.json";
-      downloadFile(filename, JSON.stringify(allNotes, null, 2), "application/json");
-      showToast("Exported " + filename);
-    });
-    $("importNotesBtn").addEventListener("click", () => triggerImport(isSales ? "salesNotes" : "productionNotes"));
-
-    $("noteSearchInput").addEventListener("input", (e) => {
-      state.noteFilters.search = e.target.value;
-      renderNotesView(root, type);
-      const inp = $("noteSearchInput");
-      inp.focus();
-      inp.setSelectionRange(inp.value.length, inp.value.length);
-    });
-    $("notePriorityFilter").addEventListener("change", (e) => {
-      state.noteFilters.priority = e.target.value;
-      renderNotesView(root, type);
-    });
-    $("noteStatusFilter").addEventListener("change", (e) => {
-      state.noteFilters.status = e.target.value;
-      renderNotesView(root, type);
-    });
-
-    root.querySelectorAll("[data-action]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.dataset.id;
-        const action = btn.dataset.action;
-        const list = getNoteCollection(type);
-        const idx = list.findIndex((n) => n.id === id);
-        if (idx === -1) return;
-
-        if (action === "pin") {
-          list[idx].pinned = !list[idx].pinned;
-          saveNoteCollection(type);
-          renderNotesView(root, type);
-        } else if (action === "resolve") {
-          list[idx].resolved = !list[idx].resolved;
-          saveNoteCollection(type);
-          renderNotesView(root, type);
-          showToast(list[idx].resolved ? "Marked note as resolved" : "Note reopened");
-        } else if (action === "edit") {
-          openNoteModal(type, list[idx]);
-        } else if (action === "delete") {
-          if (confirm("Delete this note?")) {
-            list.splice(idx, 1);
-            saveNoteCollection(type);
-            renderNotesView(root, type);
-            showToast("Note deleted");
-          }
-        }
-      });
+      updateSidebarState();
+      updateUploadModalUI();
+      if (state.view === "customer-orders") renderCustomerOrders($("pageContent"));
+      showToast(`Loaded ${formatNumber(rows.length)} rows from ${file.name}`);
     });
   }
 
-  // Note Modal
-  function openNoteModal(type, note) {
-    state.editingNoteType = type;
-    state.editingNote = note;
-    $("noteModalTitle").textContent = note
-      ? (type === "sales" ? "Edit Sales Team Note" : "Edit Production Team Note")
-      : (type === "sales" ? "New Sales Team Note" : "New Production Team Note");
+  function clearUploadedFile(slotKey, inputId) {
+    state.uploads[slotKey] = null;
+    $(inputId).value = "";
+    saveJson(STORAGE_KEYS.uploads, state.uploads);
 
-    $("noteTitleInput").value = note?.title || "";
-    $("noteAuthorInput").value = note?.author || "";
-    $("notePriorityInput").value = note?.priority || "Normal";
-    $("noteRefDocInput").value = note?.refDoc || "";
-    $("noteBodyInput").value = note?.body || "";
+    if (slotKey === "outstandingSO") {
+      state.orders = [];
+      state.colFilters = {};
+      localStorage.removeItem(STORAGE_KEYS.orders);
+    } else {
+      state.queue = [];
+      localStorage.removeItem(STORAGE_KEYS.queue);
+    }
 
-    $("noteModalBackdrop").classList.add("open");
-    setTimeout(() => $("noteTitleInput").focus(), 40);
+    updateSidebarState();
+    updateUploadModalUI();
+    if (state.view === "customer-orders") renderCustomerOrders($("pageContent"));
+    showToast("File removed");
   }
 
-  function closeNoteModal() {
-    $("noteModalBackdrop").classList.remove("open");
-    state.editingNote = null;
-  }
-
-  // GitHub Modal
+  // GitHub Modal Handlers
   function openGithubModal() {
+    closeMobileSidebar();
     $("githubUrlInput").value = state.githubUrl;
     const connected = Boolean(state.githubUrl);
-    const actions = $("githubConnectedActions");
-    actions.style.display = connected ? "flex" : "none";
-    if (connected) {
-      $("openGithubExternal").href = state.githubUrl;
-    }
+    $("githubConnectedActions").style.display = connected ? "flex" : "none";
+    if (connected) $("openGithubExternal").href = state.githubUrl;
     const repoUrl = state.githubUrl || "https://github.com/YOUR-USERNAME/order-management-system.git";
     $("gitCommandBox").textContent =
 `git remote add origin ${repoUrl.endsWith(".git") ? repoUrl : repoUrl + ".git"}
@@ -939,95 +962,58 @@ git push -u origin main`;
     $("githubModalBackdrop").classList.remove("open");
   }
 
-  // Import Handler
-  function triggerImport(target) {
-    state.importTarget = target;
-    const input = $("importFileInput");
-    input.value = "";
-    input.click();
-  }
-
-  function handleImportFile(file) {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const text = String(reader.result || "");
-      const isJson = file.name.toLowerCase().endsWith(".json");
-      try {
-        if (state.importTarget === "orders") {
-          const rows = isJson ? JSON.parse(text) : parseCsv(text);
-          if (!Array.isArray(rows) || !rows.length) throw new Error("No rows found");
-          state.orders = rows.map((r) => ({
-            docNo: r.docNo || r["doc no"] || "",
-            docDate: r.docDate || r["doc date"] || "",
-            agent: r.agent || r["agent"] || "",
-            debtor: r.debtor || r["debtor name"] || r.customer || "",
-            item: r.item || r["item description"] || "",
-            qty: Number(r.qty ?? r["qty"] ?? 0),
-            remainingQty: Number(r.remainingQty ?? r["remaining qty"] ?? 0),
-            unitPrice: Number(r.unitPrice ?? r["smallest unit price"] ?? 0)
-          }));
-          saveJson(STORAGE_KEYS.orders, state.orders);
-          showToast(`Imported ${state.orders.length} customer order lines`);
-        } else if (state.importTarget === "queue") {
-          const rows = isJson ? JSON.parse(text) : parseCsv(text);
-          if (!Array.isArray(rows) || !rows.length) throw new Error("No rows found");
-          state.queue = rows.map((r) => ({
-            aoNo: r.aoNo || r["ao no"] || "",
-            apNo: r.apNo || r["ap no."] || r["ap no"] || "",
-            process: r.process || r["process"] || "",
-            description: r.description || r["description"] || "",
-            status: r.status || r["status"] || "Idle",
-            aoQty: Number(r.aoQty ?? r["ao qty"] ?? 0),
-            qty: Number(r.qty ?? r["qty"] ?? 0),
-            createdTime: r.createdTime || r["created time"] || "",
-            apUser: r.apUser || r["ap user"] || "",
-            pendingDays: Number(r.pendingDays ?? r["pending days"] ?? 0)
-          }));
-          saveJson(STORAGE_KEYS.queue, state.queue);
-          showToast(`Imported ${state.queue.length} production queue items`);
-        } else if (state.importTarget === "salesNotes" || state.importTarget === "productionNotes") {
-          const notes = JSON.parse(text);
-          if (!Array.isArray(notes)) throw new Error("Expected JSON array");
-          if (state.importTarget === "salesNotes") {
-            state.salesNotes = notes;
-            saveNoteCollection("sales");
-          } else {
-            state.productionNotes = notes;
-            saveNoteCollection("production");
-          }
-          showToast(`Imported ${notes.length} team notes`);
-        }
-        updateSidebarBadges();
-        render();
-      } catch (err) {
-        showToast("Import failed: " + err.message);
-      }
-    };
-    reader.readAsText(file);
-  }
-
-  function render() {
-    const root = $("pageContent");
-    if (state.view === "dashboard") renderDashboard(root);
-    else if (state.view === "customer-orders") renderCustomerOrders(root);
-    else if (state.view === "production-queue") renderProductionQueue(root);
-    else if (state.view === "sales-notes") renderNotesView(root, "sales");
-    else if (state.view === "production-notes") renderNotesView(root, "production");
-  }
-
-  // Event Binding
   function init() {
     $("brandHomeBtn").addEventListener("click", () => navigate("dashboard"));
     document.querySelectorAll("#sidebarNav .nav-item").forEach((btn) => {
       btn.addEventListener("click", () => navigate(btn.dataset.view));
     });
 
+    // Desktop Collapsible Sidebar toggle
+    $("collapseSidebarBtn").addEventListener("click", () => {
+      if (window.innerWidth <= 960) {
+        closeMobileSidebar();
+        return;
+      }
+      state.sidebarCollapsed = !state.sidebarCollapsed;
+      localStorage.setItem(STORAGE_KEYS.sidebarCollapsed, state.sidebarCollapsed ? "1" : "0");
+      updateSidebarState();
+    });
+
+    // Mobile drawer toggle
     $("mobileMenuBtn").addEventListener("click", () => {
       $("sidebar").classList.toggle("open");
       $("sidebarOverlay").classList.toggle("open");
     });
     $("sidebarOverlay").addEventListener("click", closeMobileSidebar);
 
+    // Close popups on Escape or outside click
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        closeColFilterMenu();
+        closeMobileSidebar();
+      }
+    });
+    document.addEventListener("click", (e) => {
+      const menu = $("colFilterMenu");
+      if (menu && menu.style.display !== "none" && !menu.contains(e.target) && !e.target.closest("[data-filter-col]")) {
+        closeColFilterMenu();
+      }
+    });
+
+    // Upload Excel Files modal
+    $("openUploadBtn").addEventListener("click", openUploadModal);
+    $("closeUploadModalBtn").addEventListener("click", closeUploadModal);
+    $("doneUploadBtn").addEventListener("click", closeUploadModal);
+    $("uploadModalBackdrop").addEventListener("click", (e) => {
+      if (e.target === $("uploadModalBackdrop")) closeUploadModal();
+    });
+
+    $("inputOutstandingSO").addEventListener("change", (e) => handleFileSelected("outstandingSO", e.target));
+    $("inputAssemblyProcess").addEventListener("change", (e) => handleFileSelected("assemblyProcess", e.target));
+    $("clearOutstandingSO").addEventListener("click", () => clearUploadedFile("outstandingSO", "inputOutstandingSO"));
+    $("clearAssemblyProcess").addEventListener("click", () => clearUploadedFile("assemblyProcess", "inputAssemblyProcess"));
+
+    // GitHub modal
     $("openGithubBtn").addEventListener("click", openGithubModal);
     $("topbarGithubBtn").addEventListener("click", openGithubModal);
     $("closeGithubModalBtn").addEventListener("click", closeGithubModal);
@@ -1042,7 +1028,7 @@ git push -u origin main`;
       state.githubUrl = url;
       if (url) localStorage.setItem(STORAGE_KEYS.githubUrl, url);
       else localStorage.removeItem(STORAGE_KEYS.githubUrl);
-      updateSidebarBadges();
+      updateSidebarState();
       closeGithubModal();
       showToast(url ? "GitHub repository link saved" : "GitHub link cleared");
     });
@@ -1050,7 +1036,7 @@ git push -u origin main`;
     $("unlinkGithubBtn").addEventListener("click", () => {
       state.githubUrl = "";
       localStorage.removeItem(STORAGE_KEYS.githubUrl);
-      updateSidebarBadges();
+      updateSidebarState();
       closeGithubModal();
       showToast("GitHub link removed");
     });
@@ -1064,46 +1050,7 @@ git push -u origin main`;
       }
     });
 
-    $("closeNoteModalBtn").addEventListener("click", closeNoteModal);
-    $("cancelNoteBtn").addEventListener("click", closeNoteModal);
-    $("noteModalBackdrop").addEventListener("click", (e) => {
-      if (e.target === $("noteModalBackdrop")) closeNoteModal();
-    });
-
-    $("noteForm").addEventListener("submit", (e) => {
-      e.preventDefault();
-      const list = getNoteCollection(state.editingNoteType);
-      const payload = {
-        title: $("noteTitleInput").value.trim(),
-        author: $("noteAuthorInput").value.trim(),
-        priority: $("notePriorityInput").value,
-        refDoc: $("noteRefDocInput").value.trim(),
-        body: $("noteBodyInput").value.trim()
-      };
-      if (state.editingNote) {
-        Object.assign(state.editingNote, payload);
-        showToast("Note updated");
-      } else {
-        list.unshift({
-          id: "note-" + Date.now(),
-          ...payload,
-          createdAt: new Date().toISOString(),
-          pinned: false,
-          resolved: false
-        });
-        showToast("Note saved offline");
-      }
-      saveNoteCollection(state.editingNoteType);
-      closeNoteModal();
-      render();
-    });
-
-    $("importFileInput").addEventListener("change", (e) => {
-      const file = e.target.files?.[0];
-      if (file) handleImportFile(file);
-    });
-
-    updateSidebarBadges();
+    updateSidebarState();
     updateBreadcrumb();
     render();
   }

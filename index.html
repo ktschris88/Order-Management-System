@@ -16,23 +16,45 @@
     <aside id="sidebar" class="sidebar" aria-label="Main navigation">
       <!-- 1.) Top Left: Order Management System + Icon -->
       <div class="sidebar-top">
-        <button id="brandHomeBtn" class="brand-btn" type="button" title="Go to Dashboard Home">
-          <span class="brand-icon" aria-hidden="true">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/>
-              <path d="m3.3 7 8.7 5 8.7-5"/>
-              <path d="M12 22V12"/>
+        <div class="sidebar-top-row">
+          <button id="brandHomeBtn" class="brand-btn" type="button" title="Go to Dashboard Home">
+            <span class="brand-icon" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/>
+                <path d="m3.3 7 8.7 5 8.7-5"/>
+                <path d="M12 22V12"/>
+              </svg>
+            </span>
+            <span class="brand-text">
+              <span class="brand-title">Order Management System</span>
+              <span class="brand-subtitle">Offline Dashboard</span>
+            </span>
+          </button>
+          <button id="collapseSidebarBtn" class="sidebar-close-btn" type="button" aria-label="Collapse sidebar" title="Collapse / Expand sidebar">
+            <svg id="collapseSidebarIcon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 18 9 12 15 6"/>
             </svg>
-          </span>
-          <span class="brand-text">
-            <span class="brand-title">Order Management System</span>
-            <span class="brand-subtitle">Offline Dashboard</span>
-          </span>
-        </button>
+          </button>
+        </div>
       </div>
 
-      <!-- 2.) Middle Left: 4 Navigation Items -->
+      <!-- 2.) Middle Left: Upload Button + 4 Navigation Items -->
       <div class="sidebar-middle">
+        <button id="openUploadBtn" class="sidebar-upload-btn" type="button">
+          <span class="sidebar-upload-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+          </span>
+          <span class="sidebar-upload-text">
+            <span class="sidebar-upload-title">Upload Excel Files</span>
+            <span class="sidebar-upload-sub" id="uploadBtnSub">OutstandingSO &amp; AssemblyProcess</span>
+          </span>
+          <span class="upload-count-badge" id="uploadCountBadge">0/2</span>
+        </button>
+
         <div class="nav-section-label">Workspace</div>
         <nav class="sidebar-nav" id="sidebarNav">
           <button class="nav-item" type="button" data-view="customer-orders">
@@ -45,7 +67,6 @@
               </svg>
             </span>
             <span class="nav-item-label">Customer Order Report</span>
-            <span class="nav-badge" id="navCountOrders">0</span>
           </button>
 
           <button class="nav-item" type="button" data-view="production-queue">
@@ -56,7 +77,6 @@
               </svg>
             </span>
             <span class="nav-item-label">Production Queue &amp; Aging Report</span>
-            <span class="nav-badge" id="navCountQueue">0</span>
           </button>
 
           <button class="nav-item" type="button" data-view="sales-notes">
@@ -68,7 +88,6 @@
               </svg>
             </span>
             <span class="nav-item-label">Sales Team note</span>
-            <span class="nav-badge" id="navCountSalesNotes">0</span>
           </button>
 
           <button class="nav-item" type="button" data-view="production-notes">
@@ -80,7 +99,6 @@
               </svg>
             </span>
             <span class="nav-item-label">Production Team note</span>
-            <span class="nav-badge" id="navCountProdNotes">0</span>
           </button>
         </nav>
       </div>
@@ -174,6 +192,48 @@
     </div>
   </div>
 
+  <!-- Upload Excel Files Modal -->
+  <div id="uploadModalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="uploadModalTitle">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="uploadModalTitle">Upload Excel Files</h2>
+        <button class="btn btn-sm btn-icon" type="button" id="closeUploadModalBtn" aria-label="Close modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="helper-text">
+          Select your local <strong>OutstandingSO.xls</strong> and <strong>AssemblyProcess.xls</strong> files below. Files stay on your device (offline).
+        </p>
+
+        <div class="upload-slot" id="slotOutstandingSO">
+          <div class="upload-slot-info">
+            <div class="upload-slot-title">OutstandingSO.xls</div>
+            <div class="upload-slot-meta" id="metaOutstandingSO">No file uploaded yet</div>
+          </div>
+          <div class="upload-slot-actions">
+            <label class="btn btn-primary btn-sm upload-file-label" for="inputOutstandingSO">Choose File</label>
+            <input id="inputOutstandingSO" type="file" accept=".xls,.xlsx,.csv" style="display:none" />
+            <button class="btn btn-danger btn-sm" type="button" id="clearOutstandingSO" style="display:none">Remove</button>
+          </div>
+        </div>
+
+        <div class="upload-slot" id="slotAssemblyProcess">
+          <div class="upload-slot-info">
+            <div class="upload-slot-title">AssemblyProcess.xls</div>
+            <div class="upload-slot-meta" id="metaAssemblyProcess">No file uploaded yet</div>
+          </div>
+          <div class="upload-slot-actions">
+            <label class="btn btn-primary btn-sm upload-file-label" for="inputAssemblyProcess">Choose File</label>
+            <input id="inputAssemblyProcess" type="file" accept=".xls,.xlsx,.csv" style="display:none" />
+            <button class="btn btn-danger btn-sm" type="button" id="clearAssemblyProcess" style="display:none">Remove</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" type="button" id="doneUploadBtn">Done</button>
+      </div>
+    </div>
+  </div>
+
   <!-- GitHub Link Modal -->
   <div id="githubModalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="githubModalTitle">
     <div class="modal">
@@ -213,9 +273,13 @@ git push -u origin main</div>
   <!-- Hidden File Input for CSV / JSON Import -->
   <input type="file" id="importFileInput" accept=".csv,.json" style="display:none" />
 
+  <!-- Floating Excel-style Column Filter Dropdown -->
+  <div id="colFilterMenu" class="col-filter-menu" role="dialog" aria-label="Column filter" style="display:none;"></div>
+
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
+  <script src="vendor/xlsx.full.min.js"></script>
   <script src="data.js"></script>
   <script src="app.js"></script>
 </body>
