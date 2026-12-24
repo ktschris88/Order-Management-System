@@ -7,7 +7,8 @@
     orders: "oms_uploaded_orders_v2",
     queue: "oms_uploaded_queue_v2",
     sidebarCollapsed: "oms_sidebar_collapsed_v1",
-    colOrder: "oms_customer_col_order_v1"
+    colOrder: "oms_customer_col_order_v1",
+    hiddenCols: "oms_customer_hidden_cols_v1"
   };
 
   const DEFAULT_COLUMNS = [
@@ -53,13 +54,14 @@
     queue: loadJson(STORAGE_KEYS.queue, []),
 
     colOrder: loadColumnOrder(),
+    hiddenCols: loadJson(STORAGE_KEYS.hiddenCols, []),
     // Excel-style column filters: { [colKey]: string[] | null } (null = no filter)
     colFilters: {},
     sortState: { key: null, dir: "asc" },
 
     // Draft inputs for top Inquire panel
-    orderDraft: { customer: "", agent: "", partNumber: "", pendingWeeks: "" },
-    orderApplied: { customer: "", agent: "", partNumber: "", pendingWeeks: "" },
+    orderDraft: { customer: "", agent: "", partNumber: "" },
+    orderApplied: { customer: "", agent: "", partNumber: "" },
     hasInquired: false,
 
     // Active column filter menu
@@ -362,6 +364,7 @@
   function navigate(view) {
     state.view = view;
     closeColFilterMenu();
+    closeColChooserMenu();
     closeMobileSidebar();
     updateSidebarState();
     updateBreadcrumb();
@@ -445,21 +448,15 @@
 
   // Step 1: Apply top Inquire panel filters
   function getInquiredOrders() {
-    const { customer, agent, partNumber, pendingWeeks } = state.orderApplied;
+    const { customer, agent, partNumber } = state.orderApplied;
     const customerQ = customer.trim().toLowerCase();
     const agentQ = agent.trim().toLowerCase();
     const partCode = normalizePartFilter(partNumber);
-    const hasWeeks = pendingWeeks !== "" && pendingWeeks !== null && !Number.isNaN(Number(pendingWeeks));
-    const minWeeks = hasWeeks ? Number(pendingWeeks) : 0;
 
     return state.orders.filter((row) => {
       if (customerQ && !String(row.debtor || "").toLowerCase().includes(customerQ)) return false;
       if (agentQ && String(row.agent || "").toLowerCase() !== agentQ) return false;
       if (partCode && extractMfsCode(row.item) !== partCode) return false;
-      if (hasWeeks) {
-        const weeks = getPendingWeeks(row.docDate);
-        if (weeks === null || weeks < minWeeks) return false;
-      }
       return true;
     });
   }
@@ -525,6 +522,85 @@
     state.openFilterCol = null;
     const menu = $("colFilterMenu");
     if (menu) menu.style.display = "none";
+  }
+
+  // Column Chooser floating menu
+  function closeColChooserMenu() {
+    const menu = $("colChooserMenu");
+    if (menu) menu.style.display = "none";
+  }
+
+  function openColChooserMenu(anchorBtn) {
+    closeColFilterMenu();
+    const menu = $("colChooserMenu");
+    if (menu.style.display !== "none") {
+      closeColChooserMenu();
+      return;
+    }
+
+    const orderedCols = state.colOrder
+      .map((k) => DEFAULT_COLUMNS.find((c) => c.key === k))
+      .filter(Boolean);
+    const hiddenSet = new Set(Array.isArray(state.hiddenCols) ? state.hiddenCols : []);
+
+    menu.innerHTML = `
+      <div class="cfm-header">
+        <span>Column Chooser</span>
+        <button class="btn btn-sm btn-icon" type="button" id="ccCloseBtn" aria-label="Close column chooser">&times;</button>
+      </div>
+      <div class="cfm-list">
+        ${orderedCols.map((col) => `
+          <label class="cfm-item">
+            <input type="checkbox" class="cc-col-cb" value="${col.key}" ${hiddenSet.has(col.key) ? "" : "checked"} />
+            <span class="cfm-item-label">${escapeHtml(col.label)}</span>
+          </label>
+        `).join("")}
+      </div>
+      <div class="cfm-footer">
+        <button class="btn btn-sm" type="button" id="ccShowAllBtn">Show All</button>
+        <button class="btn btn-primary btn-sm" type="button" id="ccDoneBtn">Done</button>
+      </div>
+    `;
+
+    menu.style.display = "flex";
+    const rect = anchorBtn.getBoundingClientRect();
+    const menuWidth = 250;
+    menu.style.width = menuWidth + "px";
+    let left = rect.right - menuWidth;
+    if (left < 12) left = 12;
+    let top = rect.bottom + 6;
+    if (top + 320 > window.innerHeight) {
+      top = Math.max(12, rect.top - 300);
+    }
+    menu.style.left = left + "px";
+    menu.style.top = top + "px";
+
+    $("ccCloseBtn").addEventListener("click", closeColChooserMenu);
+    $("ccDoneBtn").addEventListener("click", closeColChooserMenu);
+
+    $("ccShowAllBtn").addEventListener("click", () => {
+      state.hiddenCols = [];
+      saveJson(STORAGE_KEYS.hiddenCols, state.hiddenCols);
+      menu.querySelectorAll(".cc-col-cb").forEach((cb) => { cb.checked = true; });
+      renderCustomerOrders($("pageContent"));
+      showToast("All columns shown");
+    });
+
+    menu.querySelectorAll(".cc-col-cb").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        const checkedCount = Array.from(menu.querySelectorAll(".cc-col-cb")).filter((el) => el.checked).length;
+        if (checkedCount === 0) {
+          cb.checked = true;
+          showToast("At least one column must stay visible");
+          return;
+        }
+        state.hiddenCols = Array.from(menu.querySelectorAll(".cc-col-cb"))
+          .filter((el) => !el.checked)
+          .map((el) => el.value);
+        saveJson(STORAGE_KEYS.hiddenCols, state.hiddenCols);
+        renderCustomerOrders($("pageContent"));
+      });
+    });
   }
 
   function openColFilterMenu(colKey, anchorBtn) {
@@ -659,25 +735,24 @@
     const agents = Array.from(new Set(state.orders.map((r) => r.agent).filter(Boolean))).sort();
     const assemblyMfsSet = getAssemblyMfsSet();
     const rows = getDisplayedOrders();
-    const orderedCols = state.colOrder.map((k) => DEFAULT_COLUMNS.find((c) => c.key === k)).filter(Boolean);
+    const hiddenSet = new Set(Array.isArray(state.hiddenCols) ? state.hiddenCols : []);
+    const orderedCols = state.colOrder
+      .map((k) => DEFAULT_COLUMNS.find((c) => c.key === k))
+      .filter((col) => col && !hiddenSet.has(col.key));
 
     const activeInquireCount = [
       state.orderApplied.customer,
       state.orderApplied.agent,
-      state.orderApplied.partNumber,
-      state.orderApplied.pendingWeeks
+      state.orderApplied.partNumber
     ].filter((v) => String(v || "").trim() !== "").length;
     const activeColFilterCount = Object.keys(state.colFilters).length;
+    const hiddenCount = hiddenSet.size;
 
     root.innerHTML = `
       <div class="view-header">
         <div>
           <h1>Customer Order Report</h1>
           <p>Uploaded file: <strong>${escapeHtml(state.uploads.outstandingSO.name)}</strong> (${formatNumber(state.orders.length)} rows) &bull; Drag column headers to reorder</p>
-        </div>
-        <div class="view-actions">
-          ${activeColFilterCount > 0 ? `<button class="btn btn-sm" type="button" id="clearAllColFiltersBtn">Clear Column Filters (${activeColFilterCount})</button>` : ""}
-          <button class="btn btn-sm" type="button" id="resetColOrderBtn">Reset Columns</button>
         </div>
       </div>
 
@@ -703,11 +778,6 @@
             <label for="filterPartNumber">Part-Number</label>
             <input class="input" id="filterPartNumber" type="text" placeholder="e.g. 3044 or MFS3044C" value="${escapeHtml(state.orderDraft.partNumber)}" />
           </div>
-
-          <div class="form-field">
-            <label for="filterPendingWeeks">Pending Weeks</label>
-            <input class="input" id="filterPendingWeeks" type="number" min="0" step="1" placeholder="Min weeks (e.g. 2)" value="${escapeHtml(state.orderDraft.pendingWeeks)}" />
-          </div>
         </div>
 
         <div class="filter-actions">
@@ -722,6 +792,16 @@
       </form>
 
       <div class="table-card">
+        <div class="table-toolbar">
+          <span class="table-toolbar-left">
+            <strong>${formatNumber(rows.length)}</strong> row${rows.length === 1 ? "" : "s"} &bull; <strong>${orderedCols.length}</strong> of ${DEFAULT_COLUMNS.length} columns visible
+          </span>
+          <div class="table-toolbar-right">
+            ${activeColFilterCount > 0 ? `<button class="btn btn-sm" type="button" id="clearAllColFiltersBtn">Clear Filters (${activeColFilterCount})</button>` : ""}
+            <button class="btn btn-sm" type="button" id="colChooserBtn">Columns${hiddenCount > 0 ? ` (${orderedCols.length}/${DEFAULT_COLUMNS.length})` : ""}</button>
+            <button class="btn btn-sm" type="button" id="resetColOrderBtn">Reset Columns</button>
+          </div>
+        </div>
         <div class="table-scroll">
           <table class="data-table">
             <thead>
@@ -771,23 +851,24 @@
     $("filterCustomer").addEventListener("input", (e) => { state.orderDraft.customer = e.target.value; });
     $("filterAgent").addEventListener("change", (e) => { state.orderDraft.agent = e.target.value; });
     $("filterPartNumber").addEventListener("input", (e) => { state.orderDraft.partNumber = e.target.value; });
-    $("filterPendingWeeks").addEventListener("input", (e) => { state.orderDraft.pendingWeeks = e.target.value; });
 
     $("customerFilterForm").addEventListener("submit", (e) => {
       e.preventDefault();
       state.orderApplied = { ...state.orderDraft };
       state.hasInquired = true;
       closeColFilterMenu();
+      closeColChooserMenu();
       renderCustomerOrders(root);
       const count = getDisplayedOrders().length;
       showToast(`Found ${formatNumber(count)} matching order${count === 1 ? "" : "s"}`);
     });
 
     $("resetOrderFiltersBtn").addEventListener("click", () => {
-      state.orderDraft = { customer: "", agent: "", partNumber: "", pendingWeeks: "" };
-      state.orderApplied = { customer: "", agent: "", partNumber: "", pendingWeeks: "" };
+      state.orderDraft = { customer: "", agent: "", partNumber: "" };
+      state.orderApplied = { customer: "", agent: "", partNumber: "" };
       state.hasInquired = false;
       closeColFilterMenu();
+      closeColChooserMenu();
       renderCustomerOrders(root);
       showToast("Filters reset");
     });
@@ -799,11 +880,19 @@
       showToast("All column filters cleared");
     });
 
+    $("colChooserBtn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      openColChooserMenu(e.currentTarget);
+    });
+
     $("resetColOrderBtn").addEventListener("click", () => {
       state.colOrder = DEFAULT_COLUMNS.map((c) => c.key);
+      state.hiddenCols = [];
       saveJson(STORAGE_KEYS.colOrder, state.colOrder);
+      saveJson(STORAGE_KEYS.hiddenCols, state.hiddenCols);
+      closeColChooserMenu();
       renderCustomerOrders(root);
-      showToast("Column order reset");
+      showToast("Columns reset to default");
     });
 
     // Excel-style column filter buttons
@@ -990,6 +1079,7 @@ git push -u origin main`;
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         closeColFilterMenu();
+        closeColChooserMenu();
         closeMobileSidebar();
       }
     });
@@ -997,6 +1087,10 @@ git push -u origin main`;
       const menu = $("colFilterMenu");
       if (menu && menu.style.display !== "none" && !menu.contains(e.target) && !e.target.closest("[data-filter-col]")) {
         closeColFilterMenu();
+      }
+      const chooser = $("colChooserMenu");
+      if (chooser && chooser.style.display !== "none" && !chooser.contains(e.target) && !e.target.closest("#colChooserBtn")) {
+        closeColChooserMenu();
       }
     });
 
