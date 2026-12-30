@@ -303,54 +303,56 @@
     return "";
   }
 
-  function parseUploadedWorkbook(file, slotKey, callback) {
+  function parseWorkbookArrayBuffer(arrayBuffer, slotKey) {
     if (typeof window.XLSX === "undefined") {
-      showToast("Excel parser library (vendor/xlsx.full.min.js) not found.");
-      return;
+      throw new Error("Excel parser library (vendor/xlsx.full.min.js) not found.");
     }
+    const data = new Uint8Array(arrayBuffer);
+    const wb = window.XLSX.read(data, { type: "array", cellDates: false });
+    const firstSheetName = wb.SheetNames[0];
+    if (!firstSheetName) throw new Error("No sheet found in file");
+    const sheet = wb.Sheets[firstSheetName];
+    const rawRows = window.XLSX.utils.sheet_to_json(sheet, { defval: "" });
+    if (!rawRows.length) throw new Error("No data rows found");
+
+    return rawRows.map((raw) => {
+      const norm = {};
+      Object.keys(raw).forEach((k) => {
+        norm[normalizeHeader(k)] = raw[k];
+      });
+      if (slotKey === "outstandingSO") {
+        return {
+          docNo: String(pickCell(norm, ["docno", "sonumber", "sono", "documentno"])).trim(),
+          docDate: formatExcelDate(pickCell(norm, ["docdate", "sodate", "documentdate"])),
+          agent: String(pickCell(norm, ["agent", "salesagent"])).trim(),
+          debtor: String(pickCell(norm, ["debtorname", "customer", "debtor"])).trim(),
+          item: String(pickCell(norm, ["itemdescription", "partnumber", "description", "item"])).trim(),
+          qty: Number(pickCell(norm, ["qty", "quantity"])) || 0,
+          remainingQty: Number(pickCell(norm, ["remainingqty", "remqty", "remaining"])) || 0,
+          unitPrice: Number(pickCell(norm, ["smallestunitprice", "unitprice", "price"])) || 0
+        };
+      } else {
+        return {
+          aoNo: String(pickCell(norm, ["aono", "ao"])).trim(),
+          apNo: String(pickCell(norm, ["apno", "apnumber"])).trim(),
+          process: String(pickCell(norm, ["process"])).trim(),
+          description: String(pickCell(norm, ["description", "itemdescription", "partnumber"])).trim(),
+          status: String(pickCell(norm, ["status"])).trim(),
+          aoQty: Number(pickCell(norm, ["aoqty"])) || 0,
+          qty: Number(pickCell(norm, ["qty", "quantity"])) || 0,
+          createdTime: formatExcelDate(pickCell(norm, ["createdtime", "createddate"])),
+          apUser: String(pickCell(norm, ["apuser", "user"])).trim(),
+          pendingDays: Number(pickCell(norm, ["pendingdays"])) || 0
+        };
+      }
+    }).filter((r) => slotKey === "outstandingSO" ? (r.docNo || r.debtor || r.item) : (r.aoNo || r.apNo || r.description));
+  }
+
+  function parseUploadedWorkbook(file, slotKey, callback) {
     const reader = new FileReader();
     reader.onload = (evt) => {
       try {
-        const data = new Uint8Array(evt.target.result);
-        const wb = window.XLSX.read(data, { type: "array", cellDates: false });
-        const firstSheetName = wb.SheetNames[0];
-        if (!firstSheetName) throw new Error("No sheet found in file");
-        const sheet = wb.Sheets[firstSheetName];
-        const rawRows = window.XLSX.utils.sheet_to_json(sheet, { defval: "" });
-        if (!rawRows.length) throw new Error("No data rows found");
-
-        const parsedRows = rawRows.map((raw) => {
-          const norm = {};
-          Object.keys(raw).forEach((k) => {
-            norm[normalizeHeader(k)] = raw[k];
-          });
-          if (slotKey === "outstandingSO") {
-            return {
-              docNo: String(pickCell(norm, ["docno", "sonumber", "sono", "documentno"])).trim(),
-              docDate: formatExcelDate(pickCell(norm, ["docdate", "sodate", "documentdate"])),
-              agent: String(pickCell(norm, ["agent", "salesagent"])).trim(),
-              debtor: String(pickCell(norm, ["debtorname", "customer", "debtor"])).trim(),
-              item: String(pickCell(norm, ["itemdescription", "partnumber", "description", "item"])).trim(),
-              qty: Number(pickCell(norm, ["qty", "quantity"])) || 0,
-              remainingQty: Number(pickCell(norm, ["remainingqty", "remqty", "remaining"])) || 0,
-              unitPrice: Number(pickCell(norm, ["smallestunitprice", "unitprice", "price"])) || 0
-            };
-          } else {
-            return {
-              aoNo: String(pickCell(norm, ["aono", "ao"])).trim(),
-              apNo: String(pickCell(norm, ["apno", "apnumber"])).trim(),
-              process: String(pickCell(norm, ["process"])).trim(),
-              description: String(pickCell(norm, ["description", "itemdescription", "partnumber"])).trim(),
-              status: String(pickCell(norm, ["status"])).trim(),
-              aoQty: Number(pickCell(norm, ["aoqty"])) || 0,
-              qty: Number(pickCell(norm, ["qty", "quantity"])) || 0,
-              createdTime: formatExcelDate(pickCell(norm, ["createdtime", "createddate"])),
-              apUser: String(pickCell(norm, ["apuser", "user"])).trim(),
-              pendingDays: Number(pickCell(norm, ["pendingdays"])) || 0
-            };
-          }
-        }).filter((r) => slotKey === "outstandingSO" ? (r.docNo || r.debtor || r.item) : (r.aoNo || r.apNo || r.description));
-
+        const parsedRows = parseWorkbookArrayBuffer(evt.target.result, slotKey);
         callback(null, parsedRows);
       } catch (err) {
         callback(err, null);
