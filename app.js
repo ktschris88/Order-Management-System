@@ -439,6 +439,7 @@
       "dashboard": "Dashboard",
       "customer-orders": "Customer Order Report",
       "production-queue": "Production Queue & Aging Report",
+      "summary": "Summary",
       "sales-notes": "Sales Team note",
       "production-notes": "Production Team note"
     };
@@ -2159,6 +2160,127 @@
     $("layoutModalBackdrop").classList.remove("open");
   }
 
+  // =========================================================================
+  // Summary Page (Agent breakdown + placeholder rows for future specs)
+  // =========================================================================
+  function renderSummary(root) {
+    if (!state.uploads.outstandingSO || !state.orders.length) {
+      root.innerHTML = `
+        <div class="view-header">
+          <div>
+            <h1>Summary</h1>
+            <p>Upload your <strong>OutstandingSO.xls</strong> (and optionally <strong>AssemblyProcess.xls</strong>) to view agent summary metrics.</p>
+          </div>
+        </div>
+        <div class="empty-state">
+          <h3>No OutstandingSO file uploaded yet</h3>
+          <p>Click below (or use <strong>Upload Excel Files</strong> in the sidebar) to load <strong>OutstandingSO.xls</strong> and <strong>AssemblyProcess.xls</strong>.</p>
+          <button class="btn btn-primary" type="button" id="emptySummaryUploadCta" style="margin-top:12px;">Upload Excel Files</button>
+        </div>
+      `;
+      $("emptySummaryUploadCta").addEventListener("click", openUploadModal);
+      return;
+    }
+
+    // Build agent list from uploaded OutstandingSO.xls
+    const agents = Array.from(new Set(state.orders.map((r) => String(r.agent || "").trim()).filter(Boolean))).sort();
+
+    // Precompute AssemblyProcess Qty sum grouped by 4-char code after MFS
+    const apQtyByMfs = new Map();
+    state.queue.forEach((apRow) => {
+      const code = extractMfsCode(apRow.description);
+      if (!code) return;
+      apQtyByMfs.set(code, (apQtyByMfs.get(code) || 0) + (Number(apRow.qty) || 0));
+    });
+
+    const statsByAgent = agents.map((agent) => {
+      const agentOrders = state.orders.filter((r) => String(r.agent || "").trim() === agent);
+      const customerOrderQty = agentOrders.reduce((sum, r) => sum + (Number(r.remainingQty) || 0), 0);
+      const pnSet = new Set();
+      agentOrders.forEach((r) => {
+        const code = extractMfsCode(r.item);
+        if (code) pnSet.add(code);
+      });
+      let productionAoQty = 0;
+      pnSet.forEach((code) => {
+        productionAoQty += apQtyByMfs.get(code) || 0;
+      });
+      return {
+        agent,
+        customerOrderQty,
+        countOfPn: pnSet.size,
+        productionAoQty
+      };
+    });
+
+    const blankRows = (label) => `
+      <tr>
+        <td class="summary-label-cell">${escapeHtml(label)}</td>
+        ${agents.map(() => `<td class="summary-value-cell"></td>`).join("")}
+      </tr>
+    `;
+
+    const spacerRow = `
+      <tr class="summary-spacer-row">
+        <td colspan="${agents.length + 1}"></td>
+      </tr>
+    `;
+
+    const hasAp = Boolean(state.uploads.assemblyProcess && state.queue.length);
+
+    root.innerHTML = `
+      <div class="view-header">
+        <div>
+          <h1>Summary</h1>
+          <p>Source: <strong>${escapeHtml(state.uploads.outstandingSO.name)}</strong>${hasAp ? ` &amp; <strong>${escapeHtml(state.uploads.assemblyProcess.name)}</strong>` : " (upload AssemblyProcess.xls to calculate Production AO Qty)"}</p>
+        </div>
+      </div>
+
+      <div class="summary-table-card">
+        <table class="summary-table" aria-label="Summary by Agent">
+          <thead>
+            <tr class="summary-title-row">
+              <th colspan="${agents.length + 1}">Summary</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="summary-label-cell">Agent</td>
+              ${statsByAgent.map((s) => `<td class="summary-agent-cell">${escapeHtml(s.agent)}</td>`).join("")}
+            </tr>
+            <tr>
+              <td class="summary-label-cell">Customer Order Qty</td>
+              ${statsByAgent.map((s) => `<td class="summary-value-cell">${formatNumber(s.customerOrderQty)}</td>`).join("")}
+            </tr>
+            <tr>
+              <td class="summary-label-cell">Count of PN</td>
+              ${statsByAgent.map((s) => `<td class="summary-value-cell">${formatNumber(s.countOfPn)}</td>`).join("")}
+            </tr>
+            <tr>
+              <td class="summary-label-cell">Production AO Qty</td>
+              ${statsByAgent.map((s) => `<td class="summary-value-cell">${hasAp ? formatNumber(s.productionAoQty) : "—"}</td>`).join("")}
+            </tr>
+            ${spacerRow}
+            ${blankRows("Point Mill AO Qty")}
+            ${blankRows("Point Mill PN")}
+            ${spacerRow}
+            ${blankRows("Flank Mill AO Qty")}
+            ${blankRows("Flank Mill PN")}
+            ${spacerRow}
+            ${blankRows("Through Bore AO Qty")}
+            ${blankRows("Through Bore PN")}
+            ${spacerRow}
+            ${blankRows("Threaded Bore AO Qty")}
+            ${blankRows("Threaded Bore PN")}
+            ${spacerRow}
+            ${blankRows("Boreless Bore AO Qty")}
+            ${blankRows("Boreless Bore PN")}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
   // Empty placeholder page for the remaining 2 tabs
   function renderEmptyTab(root) {
     root.innerHTML = `<div class="blank-tab-page" aria-label="Empty page"></div>`;
@@ -2169,6 +2291,7 @@
     if (state.view === "dashboard") renderDashboard(root);
     else if (state.view === "customer-orders") renderCustomerOrders(root);
     else if (state.view === "production-queue") renderProductionQueue(root);
+    else if (state.view === "summary") renderSummary(root);
     else renderEmptyTab(root);
   }
 
@@ -2214,6 +2337,7 @@
       updateUploadModalUI();
       if (state.view === "customer-orders") renderCustomerOrders($("pageContent"));
       else if (state.view === "production-queue") renderProductionQueue($("pageContent"));
+      else if (state.view === "summary") renderSummary($("pageContent"));
       showToast(`Loaded ${formatNumber(rows.length)} rows from ${file.name}`);
     });
   }
@@ -2237,6 +2361,7 @@
     updateUploadModalUI();
     if (state.view === "customer-orders") renderCustomerOrders($("pageContent"));
     else if (state.view === "production-queue") renderProductionQueue($("pageContent"));
+    else if (state.view === "summary") renderSummary($("pageContent"));
     showToast("File removed");
   }
 

@@ -1980,6 +1980,67 @@ table.data-table {
   border-radius: var(--radius-sm);
 }
 
+/* Summary Table */
+.summary-table-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+  overflow-x: auto;
+  max-width: 820px;
+}
+
+.summary-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  min-width: 480px;
+}
+
+.summary-table th,
+.summary-table td {
+  border: 1px solid #cbd5e1;
+  padding: 10px 16px;
+}
+
+.summary-table .summary-title-row th {
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 800;
+  text-align: center;
+  padding: 12px 16px;
+}
+
+.summary-table .summary-label-cell {
+  font-weight: 700;
+  color: var(--text);
+  background: #f8fafc;
+  width: 240px;
+  white-space: nowrap;
+}
+
+.summary-table .summary-agent-cell {
+  font-weight: 700;
+  text-align: center;
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.summary-table .summary-value-cell {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--text);
+  min-width: 130px;
+}
+
+.summary-table .summary-spacer-row td {
+  height: 18px;
+  padding: 0;
+  background: #ffffff;
+}
+
 .table-card.drag-outside-table {
   outline: 2px dashed rgba(225, 29, 72, 0.55);
   outline-offset: 2px;
